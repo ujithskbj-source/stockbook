@@ -1,0 +1,839 @@
+/* Stockbook - personal CSE portfolio tracker.
+   Everything runs in the browser; data is kept in this browser's localStorage
+   under the key below. Use Settings > Download backup to keep a copy. */
+'use strict';
+
+const KEY = 'stockbook.v1';
+const SECTORS = ['Banks', 'Diversified', 'Telecom', 'Manufacturing', 'Consumer', 'Beverage & Food', 'Capital Goods',
+  'Energy', 'Materials', 'Insurance', 'Finance', 'Hotels & Travel', 'Healthcare', 'Real Estate', 'Plantations', 'Utilities', 'Other'];
+const PALETTE = ['#0F766E', '#5EEAD4', '#1E3A8A', '#93C5FD', '#D97706', '#FCD34D', '#7C3AED', '#C4B5FD', '#BE185D', '#94A3B8'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const TYPES = { BUY: 'Buy', SELL: 'Sell', DIV: 'Dividend', DEP: 'Deposit', WDL: 'Withdrawal' };
+
+function blankState() {
+  return {
+    version: 1,
+    settings: { feeRate: 1.12, wht: 15, sectorLimit: 35 },
+    stocks: {},      // sym -> { name, sector }
+    prices: {},      // sym -> { ltp, prev, date }
+    txns: [],        // { id, type, date, sym, qty, price, fee, wht, amount, note, created }
+    watch: [],       // { sym, target, lo52, hi52, note }
+    alerts: [],      // { id, kind, sym, value, on }
+    upcoming: [],    // { id, sym, label, xd, pay, dps }
+    snapshots: [],   // { date, total, deposits }
+    sample: false
+  };
+}
+
+let S = load();
+const U = { // screen state that is not saved
+  hFilter: 'All', hSort: 'value', txType: 'BUY', txDraft: {}, txFilter: 'ALL', txSearch: '',
+  divYear: null, yoa: null, chartRange: 'ALL', pasteOpen: false
+};
+
+/* ---------- storage ---------- */
+function load() {
+  const base = blankState();
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) {
+      const d = JSON.parse(raw);
+      return Object.assign(base, d, { settings: Object.assign(base.settings, d.settings || {}) });
+    }
+  } catch (e) { /* storage blocked: start empty */ }
+  return base;
+}
+function save(msg) {
+  recordSnapshot();
+  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch (e) { toast('Could not save. Browser storage is blocked or full - download a backup now.'); return; }
+  if (msg) toast(msg);
+}
+
+/* ---------- helpers ---------- */
+const $ = (sel) => document.querySelector(sel);
+function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function num(v) { const n = parseFloat(String(v == null ? '' : v).replace(/,/g, '')); return isFinite(n) ? n : 0; }
+function fmt(v, d) { d = d || 0; return (Math.round(v * Math.pow(10, d)) / Math.pow(10, d)).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }); }
+function sg(v, d) { return (v < 0 ? '−' : '+') + fmt(Math.abs(v), d); }
+function pct(v, d) { return sg(v, d == null ? 1 : d) + '%'; }
+function cls(v) { return v > 0 ? 'gain' : v < 0 ? 'loss' : 'muted'; }
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+function todayISO() { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); }
+function dLabel(iso) { if (!iso) return '—'; const [y, m, d] = iso.split('-'); return `${+d} ${MONTHS[+m - 1]} ${y}`; }
+function normSym(s) { s = String(s || '').trim().toUpperCase().replace(/\s+/g, ''); if (s && s.indexOf('.') < 0) s += '.N0000'; return s; }
+function short(sym) { return String(sym).split('.')[0]; }
+function nameOf(sym) { return (S.stocks[sym] && S.stocks[sym].name) || ''; }
+function sectorOf(sym) { return (S.stocks[sym] && S.stocks[sym].sector) || 'Other'; }
+function yoaStart(iso) { const y = +iso.slice(0, 4), m = +iso.slice(5, 7); return m >= 4 ? y : y - 1; }
+function yoaLabel(y) { return `${y}/${String((y + 1) % 100).padStart(2, '0')}`; }
+function knownSyms() {
+  const set = new Set(Object.keys(S.stocks));
+  S.txns.forEach((t) => t.sym && set.add(t.sym));
+  S.watch.forEach((w) => set.add(w.sym));
+  return [...set].sort();
+}
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), 3200);
+}
+function download(name, text, type) {
+  const blob = new Blob([text], { type: type || 'text/plain' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+function csv(rows) { return rows.map((r) => r.map((c) => { const s = String(c == null ? '' : c); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(',')).join('\r\n'); }
+
+/* ---------- the calculation engine ---------- */
+function compute() {
+  const txns = S.txns.slice().sort((a, b) => a.date.localeCompare(b.date) || a.created - b.created);
+  const pos = {}; let cash = 0, deposits = 0;
+  const realised = [], divs = [];
+  for (const t of txns) {
+    if (t.type === 'DEP') { cash += t.amount; deposits += t.amount; }
+    else if (t.type === 'WDL') { cash -= t.amount; deposits -= t.amount; }
+    else if (t.type === 'BUY') {
+      const p = pos[t.sym] || (pos[t.sym] = { qty: 0, cost: 0, first: t.date });
+      const gross = t.qty * t.price;
+      p.qty += t.qty; p.cost += gross + t.fee; cash -= gross + t.fee;
+    } else if (t.type === 'SELL') {
+      const p = pos[t.sym] || (pos[t.sym] = { qty: 0, cost: 0, first: t.date });
+      const avg = p.qty > 0 ? p.cost / p.qty : 0;
+      const costOut = avg * t.qty, proceeds = t.qty * t.price - t.fee;
+      p.qty -= t.qty; p.cost -= costOut; if (p.qty <= 1e-9) { p.qty = 0; p.cost = 0; }
+      cash += proceeds;
+      realised.push({ t, avg, cost: costOut, proceeds, fee: t.fee, gain: proceeds - costOut });
+    } else if (t.type === 'DIV') {
+      const gross = t.qty * t.price, net = gross - t.wht;
+      cash += net; divs.push({ t, gross, wht: t.wht, net });
+    }
+  }
+  const holdings = [];
+  let invested = 0, value = 0, day = 0, prevValue = 0;
+  for (const sym of Object.keys(pos)) {
+    const p = pos[sym]; if (p.qty <= 0) continue;
+    const pr = S.prices[sym] || {};
+    const avg = p.cost / p.qty;
+    const ltp = pr.ltp || avg, prev = pr.prev || ltp;
+    const v = p.qty * ltp;
+    holdings.push({ sym, name: nameOf(sym), sector: sectorOf(sym), qty: p.qty, avg, cost: p.cost, ltp, prev, priced: !!pr.ltp,
+      value: v, pl: v - p.cost, plPct: p.cost ? (v - p.cost) / p.cost * 100 : 0, day: (ltp - prev) * p.qty, dayPct: prev ? (ltp / prev - 1) * 100 : 0 });
+    invested += p.cost; value += v; day += (ltp - prev) * p.qty; prevValue += prev * p.qty;
+  }
+  const total = value + cash;
+  holdings.forEach((h) => { h.weight = total ? h.value / total * 100 : 0; });
+  const sectors = {};
+  holdings.forEach((h) => { sectors[h.sector] = (sectors[h.sector] || 0) + h.value; });
+  return { holdings, realised, divs, cash, deposits, invested, value, total, day, dayPct: prevValue ? day / prevValue * 100 : 0, sectors, pos };
+}
+function recordSnapshot() {
+  if (!S.txns.length) return;
+  const c = compute(), d = todayISO();
+  const snap = { date: d, total: Math.round(c.total), deposits: Math.round(c.deposits) };
+  const i = S.snapshots.findIndex((s) => s.date === d);
+  if (i >= 0) S.snapshots[i] = snap; else S.snapshots.push(snap);
+  S.snapshots.sort((a, b) => a.date.localeCompare(b.date));
+}
+function alertStatus(a, c) {
+  const h = c.holdings.find((x) => x.sym === a.sym);
+  const pr = S.prices[a.sym] || {};
+  const ltp = pr.ltp, prev = pr.prev;
+  switch (a.kind) {
+    case 'above': return { text: `${short(a.sym)} at or above ${fmt(a.value, 2)}`, hit: ltp != null && ltp >= a.value, tag: 'Price' };
+    case 'below': return { text: `${short(a.sym)} at or below ${fmt(a.value, 2)}`, hit: ltp != null && ltp <= a.value, tag: 'Price' };
+    case 'day': return { text: `${short(a.sym)} moves ${fmt(a.value, 1)}% in a day`, hit: !!(ltp && prev) && Math.abs(ltp / prev - 1) * 100 >= a.value, tag: 'Move' };
+    case 'cost': return { text: `${short(a.sym)} ${fmt(a.value, 1)}% below my cost`, hit: !!h && h.ltp <= h.avg * (1 - a.value / 100), tag: 'Cost' };
+    case 'sector': { const sp = c.total ? (c.sectors[a.sym] || 0) / c.total * 100 : 0;
+      return { text: `${a.sym} above ${fmt(a.value, 1)}% of portfolio`, hit: sp > a.value, tag: 'Sector', now: `Now ${fmt(sp, 1)}%` }; }
+    case 'portfolio': return { text: `Portfolio moves ${fmt(a.value, 1)}% in a day`, hit: Math.abs(c.dayPct) >= a.value, tag: 'Portfolio' };
+  }
+  return { text: '?', hit: false, tag: '' };
+}
+
+/* ---------- small chart builders ---------- */
+function lineChart(points) {
+  if (points.length < 2) return '<div class="empty">The chart fills in as you use Stockbook. Each day you update prices, today\'s value is recorded.</div>';
+  const vals = points.flatMap((p) => [p.total, p.deposits]);
+  let min = Math.min(...vals), max = Math.max(...vals); if (max === min) { max += 1; min -= 1; }
+  const pad = (max - min) * 0.08; min -= pad; max += pad;
+  const x = (i) => (i * 800 / (points.length - 1)).toFixed(1);
+  const y = (v) => (10 + (1 - (v - min) / (max - min)) * 200).toFixed(1);
+  const pl = points.map((p, i) => `${x(i)},${y(p.total)}`).join(' ');
+  const dl = points.map((p, i) => `${x(i)},${y(p.deposits)}`).join(' ');
+  const mid = points[Math.floor((points.length - 1) / 2)];
+  return `<svg viewBox="0 0 800 220" preserveAspectRatio="none" role="img" aria-label="Portfolio value over time" style="width:100%;height:240px;display:block">
+    ${[10, 76, 143].map((yy) => `<line x1="0" y1="${yy}" x2="800" y2="${yy}" stroke="#EEF2F6" vector-effect="non-scaling-stroke"/>`).join('')}
+    <line x1="0" y1="210" x2="800" y2="210" stroke="#E2E8F0" vector-effect="non-scaling-stroke"/>
+    <polygon points="${pl} 800,210 0,210" fill="#0F766E" fill-opacity=".08"/>
+    <polyline points="${dl}" fill="none" stroke="#94A3B8" stroke-width="2" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
+    <polyline points="${pl}" fill="none" stroke="#0F766E" stroke-width="2.5" vector-effect="non-scaling-stroke"/>
+  </svg>
+  <div class="num" style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:4px">
+    <span>${dLabel(points[0].date)}</span><span>${dLabel(mid.date)}</span><span>${dLabel(points[points.length - 1].date)}</span></div>`;
+}
+function donut(segs, centre, sub) {
+  let off = 0;
+  const circles = segs.map((s) => { const c = `<circle cx="75" cy="75" r="58" pathLength="100" stroke="${s.color}" stroke-dasharray="${s.pct.toFixed(2)} ${(100 - s.pct).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}"/>`; off += s.pct; return c; }).join('');
+  return `<svg width="150" height="150" viewBox="0 0 150 150" role="img" aria-label="Allocation chart" style="flex-shrink:0">
+    <circle cx="75" cy="75" r="58" fill="none" stroke="#F1F5F9" stroke-width="22"/>
+    <g transform="rotate(-90 75 75)" fill="none" stroke-width="22">${circles}</g>
+    <text x="75" y="73" text-anchor="middle" font-family="Space Grotesk,Segoe UI,sans-serif" font-size="20" font-weight="700" fill="#0F172A">${esc(centre)}</text>
+    <text x="75" y="91" text-anchor="middle" font-size="11" fill="#475569">${esc(sub)}</text></svg>`;
+}
+
+/* ---------- pages ---------- */
+function head(eyebrow, title, right) {
+  return `<header class="page-head"><div><div class="eyebrow">${eyebrow}</div><h1>${title}</h1></div><div class="row no-print" style="gap:8px;align-items:center">${right || ''}</div></header>`;
+}
+const addBtn = '<a class="btn primary" href="#/transactions">+ Add transaction</a>';
+
+function pageWelcome() {
+  return `<div class="wrap">${head('Your CSE portfolio, kept on this device', 'Welcome to Stockbook')}
+  <section class="welcome">
+    <h2>Get started</h2>
+    <ol>
+      <li>Add a <b>Deposit</b> for the cash you put into your CDS / broker account.</li>
+      <li>Add each <b>Buy</b> from your broker's contract notes (date, quantity, price, fees).</li>
+      <li>Open <b>Holdings</b> and type in today's prices from the CSE website.</li>
+      <li>Go to <b>Settings &amp; backup</b> and download a backup now and then.</li>
+    </ol>
+    <div class="row" style="gap:8px">
+      <a class="btn primary" href="#/transactions">Add my first transaction</a>
+      <button class="btn" data-action="load-sample">Try it with sample data</button>
+      <button class="btn" data-action="restore">Restore a backup</button>
+    </div>
+    <div class="muted" style="font-size:13px">Your data never leaves this device. It is saved in this browser (or the installed app), so always open Stockbook the same way.</div>
+  </section></div>`;
+}
+
+function pageOverview() {
+  if (!S.txns.length) return pageWelcome();
+  const c = compute(), yr = todayISO().slice(0, 4);
+  const divYr = c.divs.filter((d) => d.t.date.startsWith(yr)).reduce((a, d) => a + d.net, 0);
+  const realYr = c.realised.filter((r) => r.t.date.startsWith(yr)).reduce((a, r) => a + r.gain, 0);
+  const unreal = c.value - c.invested;
+  const realAll = c.realised.reduce((a, r) => a + r.gain, 0), divAll = c.divs.reduce((a, d) => a + d.net, 0);
+  const current = c.total - c.deposits; // = unrealised + realised + dividends received
+  // chart
+  let pts = S.snapshots.slice();
+  const cut = { '1M': 31, '3M': 92, '6M': 183, '1Y': 366 }[U.chartRange];
+  if (cut) { const d = new Date(); d.setDate(d.getDate() - cut); const iso = d.toISOString().slice(0, 10); pts = pts.filter((p) => p.date >= iso); }
+  const growth = pts.length > 1 ? (pts[pts.length - 1].total - pts[0].total) : 0;
+  const flow = pts.length > 1 ? (pts[pts.length - 1].deposits - pts[0].deposits) : 0;
+  // sectors
+  const secs = Object.entries(c.sectors).sort((a, b) => b[1] - a[1]);
+  const segs = secs.map(([k, v], i) => ({ label: k, pct: c.total ? v / c.total * 100 : 0, color: PALETTE[i % (PALETTE.length - 1)] }));
+  if (c.cash > 0 && c.total) segs.push({ label: 'Cash', pct: c.cash / c.total * 100, color: '#CBD5E1' });
+  const over = segs.filter((s) => s.label !== 'Cash' && s.pct > S.settings.sectorLimit);
+  const top = c.holdings.slice().sort((a, b) => b.value - a.value).slice(0, 5);
+  const recent = S.txns.slice().sort((a, b) => b.date.localeCompare(a.date) || b.created - a.created).slice(0, 5);
+  const hits = S.alerts.filter((a) => a.on).map((a) => ({ a, s: alertStatus(a, c) })).filter((x) => x.s.hit);
+  const soon = S.upcoming.filter((u) => u.xd && u.xd >= todayISO()).sort((a, b) => a.xd.localeCompare(b.xd)).slice(0, 3);
+  const unpriced = c.holdings.filter((h) => !h.priced).length;
+
+  return `<div class="wrap">
+  ${head(`As of ${dLabel(todayISO())} · All values in LKR${S.sample ? ' · <b>Sample data</b>' : ''}`, 'Portfolio overview',
+    `<button class="btn" data-action="export-holdings">Export CSV</button>${addBtn}`)}
+  ${unpriced ? `<div class="note no-print">${unpriced} holding${unpriced > 1 ? 's have' : ' has'} no price yet, so ${unpriced > 1 ? 'they are' : 'it is'} valued at cost. <a href="#/holdings">Enter prices</a>.</div>` : ''}
+  <section class="kpis" aria-label="Summary">
+    <div class="card kpi big"><div class="label">Total portfolio value</div><div class="value">LKR ${fmt(c.total)}</div>
+      <div class="sub ${cls(c.day)}" style="font-weight:600">${c.day >= 0 ? '▲' : '▼'} ${fmt(Math.abs(c.day))} (${pct(c.dayPct, 2)}) today</div></div>
+    <div class="card kpi big"><div class="label">Current gain / loss</div>
+      <div class="value ${cls(current)}">${current >= 0 ? '▲' : '▼'} LKR ${fmt(Math.abs(current))} <span style="font-size:18px">${c.deposits > 0 ? pct(current / c.deposits * 100) : ''}</span></div>
+      <div class="sub">vs LKR ${fmt(c.deposits)} you put in · unrealised <b class="${cls(unreal)}">${sg(unreal)}</b> · sold <b class="${cls(realAll)}">${sg(realAll)}</b> · dividends <b class="${cls(divAll)}">${sg(divAll)}</b></div></div>
+    <div class="card kpi"><div class="label">Invested (cost basis)</div><div class="value">${fmt(c.invested)}</div><div class="sub">+ ${fmt(c.cash)} cash</div></div>
+    <div class="card kpi"><div class="label">Unrealised gain</div><div class="value ${cls(unreal)}">${sg(unreal)}</div><div class="sub ${cls(unreal)}" style="font-weight:600">${c.invested ? pct(unreal / c.invested * 100) : '—'} on cost</div></div>
+    <div class="card kpi"><div class="label">Dividends ${yr}</div><div class="value">${fmt(divYr)}</div><div class="sub">Realised P/L ${sg(realYr)}</div></div>
+  </section>
+  <div class="row">
+    <section class="card grow2 stack" aria-labelledby="perf-h">
+      <div class="card-head" style="margin:0"><div><h2 id="perf-h">Value over time</h2>
+        <div class="eyebrow num">${pts.length > 1 ? `Change <b class="${cls(growth)}">${sg(growth)}</b>, of which <b>${sg(flow)}</b> was money you added or took out` : 'Recorded each day you use Stockbook'}</div></div>
+        <div class="seg" role="group" aria-label="Time range">${['1M', '3M', '6M', '1Y', 'ALL'].map((r) => `<button type="button" data-action="range" data-v="${r}" aria-pressed="${U.chartRange === r}">${r === 'ALL' ? 'All' : r}</button>`).join('')}</div></div>
+      ${lineChart(pts)}
+      <div class="legend"><span><i style="background:#0F766E"></i>Portfolio value</span><span><i style="background:none;border-top:2px dashed #94A3B8;height:0"></i>Money put in (net deposits)</span></div>
+    </section>
+    <section class="card grow1 stack" aria-labelledby="alloc-h">
+      <h2 id="alloc-h">Allocation by sector</h2>
+      <div class="row" style="align-items:center;gap:20px">${donut(segs, c.holdings.length, c.holdings.length === 1 ? 'stock' : 'stocks')}
+        <div class="stack num" style="flex:1 1 140px;gap:8px;font-size:13px">${segs.map((s) => `<div style="display:flex;gap:8px;align-items:center"><span style="width:10px;height:10px;border-radius:3px;background:${s.color}"></span><span style="flex:1">${esc(s.label)}</span><b>${fmt(s.pct, 1)}%</b></div>`).join('')}</div></div>
+      ${over.map((o) => `<div class="note">${esc(o.label)} is above your ${fmt(S.settings.sectorLimit)}% sector limit.</div>`).join('')}
+    </section>
+  </div>
+  <div class="row">
+    <section class="card grow2" aria-labelledby="top-h">
+      <div class="card-head"><h2 id="top-h">Top holdings</h2><a href="#/holdings" style="font-weight:600;font-size:13px">View all ${c.holdings.length} →</a></div>
+      <div class="table-box"><table style="min-width:520px"><thead><tr><th class="l">Stock</th><th>LTP</th><th>Value</th><th>P/L</th><th>Weight</th></tr></thead><tbody>
+      ${top.map((h) => `<tr><td class="l"><div class="sym">${esc(h.sym)}</div><div class="sub-line">${esc(h.name)}</div></td><td>${fmt(h.ltp, 2)}</td><td><b>${fmt(h.value)}</b></td><td class="${cls(h.pl)}" style="font-weight:600">${sg(h.pl)} (${pct(h.plPct)})</td><td>${fmt(h.weight, 1)}%</td></tr>`).join('') || '<tr><td colspan="5" class="empty">No holdings yet.</td></tr>'}
+      </tbody></table></div>
+    </section>
+    <div class="grow1 stack" style="gap:16px">
+      <section class="card" aria-labelledby="tx-h">
+        <div class="card-head" style="margin-bottom:4px"><h2 id="tx-h">Recent activity</h2><a href="#/transactions" style="font-weight:600;font-size:13px">All →</a></div>
+        ${recent.map(activityRow).join('')}
+      </section>
+      <section class="card" aria-labelledby="al-h">
+        <div class="card-head" style="margin-bottom:4px"><h2 id="al-h">Alerts</h2><a href="#/watchlist" style="font-weight:600;font-size:13px">Manage →</a></div>
+        ${hits.map((x) => `<div class="list-row"><span class="grow">${esc(x.s.text)}</span><span class="badge b-warn">${esc(x.s.now || 'Triggered')}</span></div>`).join('')}
+        ${soon.map((u) => `<div class="list-row"><span class="grow">${esc(short(u.sym))} XD date · ${dLabel(u.xd)}</span><span class="badge b-div">Dividend</span></div>`).join('')}
+        ${!hits.length && !soon.length ? '<div class="muted" style="font-size:13px">Nothing needs your attention.</div>' : ''}
+      </section>
+    </div>
+  </div></div>`;
+}
+function activityRow(t) {
+  const b = { BUY: 'b-buy', SELL: 'b-sell', DIV: 'b-div', DEP: 'b-cash', WDL: 'b-cash' }[t.type];
+  const tag = { BUY: 'BUY', SELL: 'SELL', DIV: 'DIV', DEP: 'DEP', WDL: 'WDL' }[t.type];
+  const title = t.sym || (t.type === 'DEP' ? 'Cash deposit' : 'Cash withdrawal');
+  const detail = t.type === 'BUY' || t.type === 'SELL' ? `${fmt(t.qty)} @ ${fmt(t.price, 2)}` : t.type === 'DIV' ? `${fmt(t.price, 2)} per share` : (t.note || 'Cash');
+  const amt = txAmount(t);
+  return `<div class="list-row num"><span class="badge ${b}" style="width:48px;text-align:center">${tag}</span><div class="grow"><div class="sym">${esc(title)}</div><div class="sub-line">${esc(detail)} · ${dLabel(t.date)}</div></div><b>${fmt(Math.abs(amt))}</b></div>`;
+}
+function txAmount(t) {
+  if (t.type === 'BUY') return -(t.qty * t.price + t.fee);
+  if (t.type === 'SELL') return t.qty * t.price - t.fee;
+  if (t.type === 'DIV') return t.qty * t.price - t.wht;
+  if (t.type === 'DEP') return t.amount;
+  return -t.amount;
+}
+
+function pageHoldings() {
+  const c = compute();
+  const sectors = ['All', ...new Set(c.holdings.map((h) => h.sector))];
+  if (sectors.indexOf(U.hFilter) < 0) U.hFilter = 'All';
+  let rows = c.holdings.filter((h) => U.hFilter === 'All' || h.sector === U.hFilter);
+  const sorts = { value: (a, b) => b.value - a.value, gain: (a, b) => b.plPct - a.plPct, day: (a, b) => b.dayPct - a.dayPct, sym: (a, b) => a.sym.localeCompare(b.sym) };
+  rows.sort(sorts[U.hSort]);
+  const tv = rows.reduce((a, r) => a + r.value, 0), tp = rows.reduce((a, r) => a + r.pl, 0), tc = tv - tp;
+  const best = c.holdings.slice().sort((a, b) => b.plPct - a.plPct)[0], worst = c.holdings.slice().sort((a, b) => a.plPct - b.plPct)[0];
+  return `<div class="wrap">
+  ${head(`${c.holdings.length} stocks · cost basis uses weighted average price`, 'Holdings', `<button class="btn" data-action="toggle-paste">Paste prices</button>${addBtn}`)}
+  <section class="card stack no-print ${U.pasteOpen ? '' : 'hidden'}" aria-labelledby="paste-h">
+    <h2 id="paste-h">Paste today's prices</h2>
+    <div class="muted" style="font-size:13px">One stock per line: symbol, last price, and optionally the previous close. For example <code>JKH 21.40 21.10</code> or <code>COMB.N0000, 128.00</code>.</div>
+    <textarea id="paste-box" rows="6" aria-label="Prices to paste"></textarea>
+    <div class="row" style="gap:8px"><button class="btn primary" data-action="apply-paste">Update prices</button><button class="btn" data-action="toggle-paste">Cancel</button></div>
+  </section>
+  <div class="row no-print" style="justify-content:space-between;align-items:center;gap:12px">
+    <div class="chips" role="group" aria-label="Filter by sector">${sectors.map((s) => `<button type="button" data-action="hfilter" data-v="${esc(s)}" aria-pressed="${U.hFilter === s}">${esc(s)}</button>`).join('')}</div>
+    <label class="check" style="font-size:13px;color:var(--muted)">Sort by
+      <select data-change="hsort" style="height:36px"><option value="value">Market value</option><option value="gain">Return %</option><option value="day">Today's change</option><option value="sym">Symbol</option></select></label>
+  </div>
+  <section class="card" style="padding-top:4px" aria-label="Holdings table">
+    <div class="table-box"><table style="min-width:960px"><thead><tr>
+      <th class="l">Stock</th><th class="l">Sector</th><th>Qty</th><th>Avg cost</th><th>Last price (edit)</th><th>Today</th><th>Market value</th><th>Unrealised P/L</th><th style="width:110px">Weight</th></tr></thead><tbody>
+    ${rows.map((h) => `<tr><td class="l"><div class="sym">${esc(h.sym)}</div><div class="sub-line">${esc(h.name)}</div></td><td class="l">${esc(h.sector)}</td>
+      <td>${fmt(h.qty)}</td><td>${fmt(h.avg, 2)}</td>
+      <td><label class="sr" for="p-${esc(h.sym)}">Last price for ${esc(h.sym)}</label><input class="cell" id="p-${esc(h.sym)}" type="number" step="0.01" min="0" value="${h.priced ? h.ltp.toFixed(2) : ''}" placeholder="${h.priced ? '' : 'enter'}" data-change="price" data-sym="${esc(h.sym)}"></td>
+      <td class="${cls(h.dayPct)}" style="font-weight:600">${h.dayPct ? (h.dayPct > 0 ? '▲ ' : '▼ ') + fmt(Math.abs(h.dayPct), 1) + '%' : '0.0%'}</td>
+      <td><b>${fmt(h.value)}</b></td><td class="${cls(h.pl)}"><div style="font-weight:600">${sg(h.pl)}</div><div style="font-size:12px">${pct(h.plPct)}</div></td>
+      <td>${fmt(h.weight, 1)}%<div class="bar"><span style="width:${Math.min(100, h.weight * 5)}%"></span></div></td></tr>`).join('') || '<tr><td colspan="9" class="empty">No holdings yet. Add a buy on the Transactions page.</td></tr>'}
+    </tbody>${rows.length ? `<tfoot><tr><td class="l" colspan="6">Total · ${rows.length} stocks</td><td>${fmt(tv)}</td><td>${sg(tp)} (${tc ? pct(tp / tc * 100) : '—'})</td><td>${c.total ? fmt(tv / c.total * 100, 1) : 0}%</td></tr></tfoot>` : ''}</table></div>
+  </section>
+  ${c.holdings.length ? `<div class="kpis">
+    <div class="card kpi"><div class="label">Cash in CDS / broker account</div><div class="value">LKR ${fmt(c.cash)}</div></div>
+    <div class="card kpi"><div class="label">Best performer</div><div class="value">${esc(short(best.sym))} <span class="${cls(best.plPct)}" style="font-size:16px">${pct(best.plPct)}</span></div></div>
+    <div class="card kpi"><div class="label">Weakest performer</div><div class="value">${esc(short(worst.sym))} <span class="${cls(worst.plPct)}" style="font-size:16px">${pct(worst.plPct)}</span></div></div></div>` : ''}
+  </div>`;
+}
+
+function pageTransactions() {
+  const T = U.txType, d = U.txDraft, c = compute();
+  const isTrade = T === 'BUY' || T === 'SELL', isCash = T === 'DEP' || T === 'WDL';
+  const syms = T === 'SELL' ? c.holdings.map((h) => h.sym) : knownSyms();
+  let list = S.txns.slice().sort((a, b) => b.date.localeCompare(a.date) || b.created - a.created);
+  if (U.txFilter !== 'ALL') list = list.filter((t) => t.type === U.txFilter);
+  if (U.txSearch) { const q = U.txSearch.toUpperCase(); list = list.filter((t) => (t.sym || '').includes(q) || (t.note || '').toUpperCase().includes(q)); }
+  return `<div class="wrap">
+  ${head('Record buys, sells, dividends and cash from your contract notes', 'Transactions')}
+  <div class="row">
+    <form class="card stack grow2" style="flex:3 1 480px;gap:18px" data-submit="tx" id="tx-form" autocomplete="off">
+      <div class="seg type-seg" role="group" aria-label="Transaction type" style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr))">${Object.keys(TYPES).map((k) => `<button type="button" data-action="txtype" data-v="${k}" aria-pressed="${T === k}">${TYPES[k]}</button>`).join('')}</div>
+      <div class="form-grid">
+        ${isCash ? '' : `<label class="field">Stock symbol<input name="sym" list="sym-list" required value="${esc(d.sym || '')}" placeholder="e.g. JKH or JKH.N0000" data-input="txcalc"><datalist id="sym-list">${syms.map((s) => `<option value="${esc(s)}">${esc(nameOf(s))}</option>`).join('')}</datalist></label>`}
+        <label class="field">Date<input name="date" type="date" required value="${esc(d.date || todayISO())}" max="${todayISO()}"></label>
+        ${isTrade ? `<label class="field">Quantity (shares)<input name="qty" type="number" min="1" step="1" required value="${esc(d.qty || '')}" data-input="txcalc"></label>
+        <label class="field">Price per share (LKR)<input name="price" type="number" min="0" step="0.01" required value="${esc(d.price || '')}" data-input="txcalc"></label>
+        <label class="field">Fees (LKR)<input name="fee" type="number" min="0" step="0.01" value="${esc(d.fee || '')}" data-input="txfee"><small>Filled in at ${fmt(S.settings.feeRate, 2)}% — overwrite with the figure on your contract note.</small></label>` : ''}
+        ${T === 'DIV' ? `<label class="field">Shares held on XD date<input name="qty" type="number" min="1" step="1" required value="${esc(d.qty || '')}" data-input="txcalc"></label>
+        <label class="field">Dividend per share (LKR)<input name="price" type="number" min="0" step="0.0001" required value="${esc(d.price || '')}" data-input="txcalc"></label>
+        <label class="field">Withholding tax (LKR)<input name="wht" type="number" min="0" step="0.01" value="${esc(d.wht || '')}" data-input="txfee"><small>Filled in at ${fmt(S.settings.wht, 1)}% — use the amount on your WHT certificate.</small></label>` : ''}
+        ${isCash ? `<label class="field">Amount (LKR)<input name="amount" type="number" min="0" step="0.01" required value="${esc(d.amount || '')}" data-input="txcalc"></label>` : ''}
+      </div>
+      <div class="form-grid ${T === 'BUY' ? '' : 'hidden'}" id="new-stock">
+        <label class="field">Company name<input name="name" value="${esc(d.name || '')}" placeholder="e.g. John Keells Holdings"></label>
+        <label class="field">Sector<input name="sector" list="sector-list" value="${esc(d.sector || '')}" placeholder="e.g. Banks"><datalist id="sector-list">${SECTORS.map((s) => `<option value="${esc(s)}">`).join('')}</datalist><small>Only needed the first time you buy a stock.</small></label>
+      </div>
+      <label class="field">Notes<textarea name="note" rows="2" placeholder="Optional">${esc(d.note || '')}</textarea></label>
+      <div class="row" style="justify-content:flex-end;gap:8px"><button type="reset" class="btn" data-action="txreset">Clear</button><button type="submit" class="btn primary">Save ${TYPES[T].toLowerCase()}</button></div>
+    </form>
+    <aside class="summary num grow1" aria-label="Summary" id="tx-summary" style="flex:2 1 300px"></aside>
+  </div>
+  <section class="card" aria-labelledby="hist-h">
+    <div class="card-head"><h2 id="hist-h">Transaction history · ${list.length}</h2>
+      <div class="row no-print" style="gap:8px;align-items:center">
+        <input type="search" placeholder="Search symbol or note" aria-label="Search transactions" value="${esc(U.txSearch)}" data-change="txsearch" style="height:36px;width:200px">
+        <select data-change="txfilter" aria-label="Filter by type" style="height:36px"><option value="ALL">All types</option>${Object.keys(TYPES).map((k) => `<option value="${k}" ${U.txFilter === k ? 'selected' : ''}>${TYPES[k]}</option>`).join('')}</select>
+        <button class="btn sm" data-action="export-ledger">Export CSV</button></div></div>
+    <div class="table-box"><table style="min-width:760px"><thead><tr><th class="l">Date</th><th class="l">Type</th><th class="l">Stock</th><th>Qty</th><th>Price</th><th>Fees / WHT</th><th>Net amount</th><th class="l">Note</th><th><span class="sr">Delete</span></th></tr></thead><tbody>
+    ${list.map((t) => `<tr><td class="l muted">${dLabel(t.date)}</td><td class="l"><b>${TYPES[t.type]}</b></td><td class="l">${esc(t.sym || '—')}</td>
+      <td>${t.qty ? fmt(t.qty) : '—'}</td><td>${t.price ? fmt(t.price, 2) : '—'}</td><td>${t.fee ? fmt(t.fee, 2) : t.wht ? fmt(t.wht, 2) : '—'}</td>
+      <td class="${cls(txAmount(t))}" style="font-weight:600">${sg(txAmount(t), 2)}</td><td class="l muted" style="max-width:200px">${esc(t.note || '')}</td>
+      <td><button class="icon-btn no-print" data-action="del-tx" data-id="${t.id}" aria-label="Delete this ${TYPES[t.type].toLowerCase()}">${xIcon}</button></td></tr>`).join('') || '<tr><td colspan="9" class="empty">No transactions yet.</td></tr>'}
+    </tbody></table></div>
+  </section></div>`;
+}
+const xIcon = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+
+function readTxForm() {
+  const f = $('#tx-form'); if (!f) return null;
+  const o = {}; new FormData(f).forEach((v, k) => { o[k] = v; }); return o;
+}
+function updateTxSummary(autoFee) {
+  const box = $('#tx-summary'); if (!box) return;
+  const f = readTxForm(), T = U.txType, c = compute();
+  const sym = f.sym ? normSym(f.sym) : '';
+  const q = num(f.qty), p = num(f.price), gross = q * p;
+  const form = $('#tx-form');
+  if (autoFee && (T === 'BUY' || T === 'SELL') && form.fee && !form.fee.dataset.touched) form.fee.value = gross ? (gross * S.settings.feeRate / 100).toFixed(2) : '';
+  if (autoFee && T === 'DIV' && form.wht && !form.wht.dataset.touched) form.wht.value = gross ? (gross * S.settings.wht / 100).toFixed(2) : '';
+  const fee = num(form.fee ? form.fee.value : 0), wht = num(form.wht ? form.wht.value : 0);
+  const known = !!S.stocks[sym];
+  const ns = $('#new-stock'); if (ns) ns.classList.toggle('hidden', !(T === 'BUY' && sym && !known));
+  const pos = c.pos[sym] || { qty: 0, cost: 0 };
+  const avg = pos.qty ? pos.cost / pos.qty : 0;
+  let lines = '', after = '';
+  if (T === 'BUY') {
+    const nq = pos.qty + q, navg = nq ? (pos.cost + gross + fee) / nq : 0;
+    lines = `<div class="line"><span>Gross amount</span><span>${fmt(gross, 2)}</span></div><div class="line"><span>Fees</span><span>${fmt(fee, 2)}</span></div><div class="line total"><span>Total to pay</span><span>LKR ${fmt(gross + fee, 2)}</span></div>`;
+    after = `<div class="line"><span>Shares</span><span>${fmt(nq)}</span></div><div class="line"><span>Average cost</span><span>${fmt(navg, 2)}</span></div>${pos.qty ? `<div class="line"><span>Avg cost change</span><span style="color:#5EEAD4">${sg(navg - avg, 2)}</span></div>` : ''}`;
+    if (gross + fee > c.cash) after += `<div style="color:#FCD34D">This is more than your recorded cash (${fmt(c.cash)}). Add a deposit if you put more money in.</div>`;
+  } else if (T === 'SELL') {
+    const r = gross - fee - avg * q;
+    lines = `<div class="line"><span>Gross amount</span><span>${fmt(gross, 2)}</span></div><div class="line"><span>Fees</span><span>${fmt(fee, 2)}</span></div><div class="line total"><span>You receive</span><span>LKR ${fmt(gross - fee, 2)}</span></div>`;
+    after = `<div class="line"><span>Shares left</span><span>${fmt(Math.max(pos.qty - q, 0))}</span></div><div class="line"><span>Average cost</span><span>${fmt(avg, 2)}</span></div><div class="line"><span>Realised P/L</span><span style="color:${r >= 0 ? '#5EEAD4' : '#FCA5A5'}">${sg(r)}</span></div>`;
+    if (q > pos.qty) after += `<div style="color:#FCD34D">You only hold ${fmt(pos.qty)} shares of this stock.</div>`;
+  } else if (T === 'DIV') {
+    lines = `<div class="line"><span>Gross dividend</span><span>${fmt(gross, 2)}</span></div><div class="line"><span>Withholding tax</span><span>${fmt(wht, 2)}</span></div><div class="line total"><span>Received</span><span>LKR ${fmt(gross - wht, 2)}</span></div>`;
+    after = pos.qty ? `<div class="line"><span>Yield on cost</span><span>${fmt(p / avg * 100, 2)}%</span></div><div class="line"><span>Shares you hold now</span><span>${fmt(pos.qty)}</span></div>` : '';
+  } else {
+    const a = num(f.amount);
+    lines = `<div class="line total"><span>${T === 'DEP' ? 'Cash added' : 'Cash taken out'}</span><span>LKR ${fmt(a, 2)}</span></div>`;
+    after = `<div class="line"><span>Cash after</span><span>${fmt(c.cash + (T === 'DEP' ? a : -a), 2)}</span></div>`;
+  }
+  box.innerHTML = `<div class="display" style="font-size:18px;font-weight:700;color:#fff">Summary</div>${lines}
+    ${after ? `<div class="box"><div style="color:#94A3B8;font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.06em">After this transaction</div>${after}</div>` : ''}
+    <div style="font-size:12px;color:#94A3B8">Cash available: LKR ${fmt(c.cash)}</div>`;
+}
+
+function pageDividends() {
+  const c = compute(), wht = S.settings.wht / 100;
+  const years = [...new Set(c.divs.map((d) => d.t.date.slice(0, 4)).concat([todayISO().slice(0, 4)]))].sort();
+  if (!U.divYear || years.indexOf(U.divYear) < 0) U.divYear = years[years.length - 1];
+  const yr = U.divYear, inYr = c.divs.filter((d) => d.t.date.startsWith(yr));
+  const prevYr = c.divs.filter((d) => d.t.date.startsWith(String(+yr - 1))).reduce((a, d) => a + d.net, 0);
+  const total = inYr.reduce((a, d) => a + d.net, 0);
+  const months = MONTHS.map((m, i) => inYr.filter((d) => +d.t.date.slice(5, 7) === i + 1).reduce((a, d) => a + d.net, 0));
+  const max = Math.max(1, ...months);
+  const yAgo = new Date(); yAgo.setFullYear(yAgo.getFullYear() - 1); const yAgoISO = yAgo.toISOString().slice(0, 10);
+  const ttm = c.divs.filter((d) => d.t.date > yAgoISO).reduce((a, d) => a + d.gross, 0);
+  const bySym = {}; inYr.forEach((d) => { bySym[d.t.sym] = (bySym[d.t.sym] || 0) + d.net; });
+  const bs = Object.entries(bySym).sort((a, b) => b[1] - a[1]);
+  const bmax = bs.length ? bs[0][1] : 1;
+  const up = S.upcoming.slice().sort((a, b) => (a.xd || '').localeCompare(b.xd || ''));
+  let ug = 0, un = 0;
+  const upRows = up.map((u) => { const held = (c.pos[u.sym] || {}).qty || 0, g = held * u.dps; ug += g; un += g * (1 - wht);
+    return `<tr><td class="l"><div class="sym">${esc(u.sym)}</div><div class="sub-line">${esc(u.label || 'Dividend')}</div></td><td class="l">${dLabel(u.xd)}</td><td class="l muted">${dLabel(u.pay)}</td><td>${fmt(u.dps, 2)}</td><td>${fmt(held)}</td><td>${fmt(g)}</td><td><b>${fmt(g * (1 - wht))}</b></td>
+    <td class="no-print" style="white-space:nowrap"><button class="btn sm" data-action="up-received" data-id="${u.id}">Mark received</button> <button class="icon-btn" data-action="del-up" data-id="${u.id}" aria-label="Remove ${esc(u.sym)} upcoming dividend">${xIcon}</button></td></tr>`; }).join('');
+  return `<div class="wrap">
+  ${head('Amounts received are net of withholding tax · LKR', 'Dividends', `<button class="btn primary" data-action="go-div">+ Record dividend</button>`)}
+  <section class="kpis">
+    <div class="card kpi"><div class="label">Received in ${yr}</div><div class="value">${fmt(total)}</div><div class="sub ${cls(total - prevYr)}">${prevYr ? `${pct((total - prevYr) / prevYr * 100)} vs ${+yr - 1}` : 'No earlier year to compare'}</div></div>
+    <div class="card kpi"><div class="label">Last 12 months (gross)</div><div class="value">${fmt(ttm)}</div><div class="sub">Before withholding tax</div></div>
+    <div class="card kpi"><div class="label">Portfolio yield</div><div class="value">${c.value ? fmt(ttm / c.value * 100, 1) : '0.0'}%</div><div class="sub">Last 12 months on market value</div></div>
+    <div class="card kpi"><div class="label">Yield on cost</div><div class="value">${c.invested ? fmt(ttm / c.invested * 100, 1) : '0.0'}%</div><div class="sub">On LKR ${fmt(c.invested)} invested</div></div>
+  </section>
+  <div class="row">
+    <section class="card grow2 stack" aria-labelledby="mo-h">
+      <div class="card-head" style="margin:0"><div><h2 id="mo-h">Income by month</h2><div class="eyebrow num">${yr} total <b style="color:var(--ink)">LKR ${fmt(total)}</b></div></div>
+        <div class="seg" role="group" aria-label="Year">${years.map((y) => `<button type="button" data-action="divyear" data-v="${y}" aria-pressed="${y === yr}">${y}</button>`).join('')}</div></div>
+      <div role="img" aria-label="Dividend income per month" class="num" style="display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:8px;align-items:end;height:220px;border-bottom:1px solid var(--border)">
+        ${months.map((v) => `<div style="display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;height:100%"><span style="font-size:11px;color:var(--muted)">${v ? fmt(v / 1000, 1) + 'k' : '–'}</span><div style="width:100%;max-width:36px;height:${v ? Math.max(2, v / max * 85) : 0}%;background:var(--accent);border-radius:4px 4px 0 0"></div></div>`).join('')}</div>
+      <div style="display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:8px;font-size:12px;color:var(--muted);text-align:center;margin-top:-6px">${MONTHS.map((m) => `<span>${m}</span>`).join('')}</div>
+    </section>
+    <section class="card grow1 stack" aria-labelledby="bs-h">
+      <h2 id="bs-h">By stock · ${yr}</h2>
+      <div class="stack num" style="gap:10px;font-size:13px">${bs.map(([s, v]) => { const p = c.pos[s]; const yoc = p && p.cost ? v / p.cost * 100 : 0;
+        return `<div><div style="display:flex;justify-content:space-between;gap:8px"><span class="sym">${esc(s)}</span><span><b>${fmt(v)}</b>${yoc ? ` <span class="muted">· ${fmt(yoc, 1)}% YoC</span>` : ''}</span></div><div class="bar"><span style="width:${v / bmax * 100}%;background:#1E3A8A"></span></div></div>`; }).join('') || '<div class="muted">No dividends recorded in this year.</div>'}</div>
+    </section>
+  </div>
+  <section class="card" aria-labelledby="up-h">
+    <div class="card-head"><h2 id="up-h">Upcoming dividends</h2><span class="eyebrow">Add announcements from CSE disclosures. Hold the shares before the XD date to qualify.</span></div>
+    <form class="form-grid no-print" data-submit="upcoming" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));align-items:end;margin-bottom:12px" autocomplete="off">
+      <label class="field">Stock<input name="sym" list="up-syms" required placeholder="e.g. SAMP"><datalist id="up-syms">${knownSyms().map((s) => `<option value="${esc(s)}">`).join('')}</datalist></label>
+      <label class="field">Type<input name="label" placeholder="Interim / Final"></label>
+      <label class="field">XD date<input name="xd" type="date" required></label>
+      <label class="field">Pay date<input name="pay" type="date"></label>
+      <label class="field">Per share (LKR)<input name="dps" type="number" min="0" step="0.0001" required></label>
+      <button class="btn primary" type="submit">Add</button>
+    </form>
+    <div class="table-box"><table style="min-width:820px"><thead><tr><th class="l">Stock</th><th class="l">XD date</th><th class="l">Pay date</th><th>DPS</th><th>Shares held</th><th>Gross</th><th>Net (after WHT)</th><th class="no-print"><span class="sr">Actions</span></th></tr></thead>
+    <tbody>${upRows || '<tr><td colspan="8" class="empty">No upcoming dividends added.</td></tr>'}</tbody>
+    ${up.length ? `<tfoot><tr><td class="l" colspan="5">Total upcoming</td><td>${fmt(ug)}</td><td>${fmt(un)}</td><td class="no-print"></td></tr></tfoot>` : ''}</table></div>
+    <div class="muted" style="font-size:12px;margin-top:8px">Net amounts assume ${fmt(S.settings.wht, 1)}% withholding tax (change it in Settings).</div>
+  </section></div>`;
+}
+
+function pageWatchlist() {
+  const c = compute();
+  const rows = S.watch.map((w) => {
+    const pr = S.prices[w.sym] || {}, ltp = pr.ltp, prev = pr.prev;
+    const span = (w.hi52 || 0) - (w.lo52 || 0);
+    const pos = (v) => span > 0 ? Math.max(0, Math.min(100, (v - w.lo52) / span * 100)) : null;
+    return { w, ltp, day: ltp && prev ? (ltp / prev - 1) * 100 : 0, inZone: ltp != null && w.target && ltp <= w.target,
+      dist: ltp && w.target ? (ltp - w.target) / w.target * 100 : null, p: ltp != null ? pos(ltp) : null, t: w.target ? pos(w.target) : null };
+  });
+  const alerts = S.alerts.map((a) => ({ a, s: alertStatus(a, c) }));
+  const kinds = [['above', 'Price rises to or above', 'Price (LKR)'], ['below', 'Price falls to or below', 'Price (LKR)'], ['day', 'Moves in a day by', 'Change (%)'],
+    ['cost', 'Falls below my cost by', 'Drop (%)'], ['sector', 'A sector goes above', 'Share of portfolio (%)'], ['portfolio', 'Whole portfolio moves in a day by', 'Change (%)']];
+  const sectors = [...new Set(Object.keys(c.sectors).concat(SECTORS))];
+  return `<div class="wrap">
+  ${head("Stocks you're tracking, and the alerts you've set", 'Watchlist &amp; alerts')}
+  <section class="card" aria-labelledby="wl-h">
+    <div class="card-head"><h2 id="wl-h">Watchlist · ${S.watch.length}</h2><span class="eyebrow">Buy zone = price at or below your target. Prices are shared with Holdings.</span></div>
+    <form class="form-grid no-print" data-submit="watch" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));align-items:end;margin-bottom:12px" autocomplete="off">
+      <label class="field">Symbol<input name="sym" required placeholder="e.g. CARG"></label>
+      <label class="field">Company<input name="name" placeholder="Optional"></label>
+      <label class="field">Target buy<input name="target" type="number" min="0" step="0.01"></label>
+      <label class="field">52-wk low<input name="lo52" type="number" min="0" step="0.01"></label>
+      <label class="field">52-wk high<input name="hi52" type="number" min="0" step="0.01"></label>
+      <label class="field">Note<input name="note" placeholder="Why you're watching"></label>
+      <button class="btn primary" type="submit">+ Add stock</button>
+    </form>
+    <div class="table-box"><table style="min-width:980px"><thead><tr><th class="l">Stock</th><th>Last price (edit)</th><th>Today</th><th>Target</th><th>To target</th><th class="l" style="width:170px">52-week range</th><th class="l">Note</th><th><span class="sr">Remove</span></th></tr></thead><tbody>
+    ${rows.map((r) => `<tr><td class="l"><div class="sym">${esc(r.w.sym)}</div><div class="sub-line">${esc(nameOf(r.w.sym))}</div></td>
+      <td><label class="sr" for="wp-${esc(r.w.sym)}">Last price for ${esc(r.w.sym)}</label><input class="cell" id="wp-${esc(r.w.sym)}" type="number" step="0.01" min="0" value="${r.ltp != null ? r.ltp.toFixed(2) : ''}" placeholder="enter" data-change="price" data-sym="${esc(r.w.sym)}"></td>
+      <td class="${cls(r.day)}" style="font-weight:600">${r.day ? (r.day > 0 ? '▲ ' : '▼ ') + fmt(Math.abs(r.day), 1) + '%' : '—'}</td>
+      <td>${r.w.target ? fmt(r.w.target, 2) : '—'}</td>
+      <td>${r.inZone ? '<span class="badge b-buy">In buy zone</span>' : r.dist != null ? `<span class="muted">${fmt(r.dist, 1)}% away</span>` : '—'}</td>
+      <td class="l">${r.p != null || r.t != null ? `<div class="range">${r.t != null ? `<div class="t" style="left:${r.t}%"></div>` : ''}${r.p != null ? `<div class="p" style="left:${r.p}%"></div>` : ''}</div><div class="num" style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:6px"><span>${fmt(r.w.lo52, 2)}</span><span>${fmt(r.w.hi52, 2)}</span></div>` : '<span class="muted">Add 52-wk low/high</span>'}</td>
+      <td class="l" style="color:#334155">${esc(r.w.note || '')}</td>
+      <td><button class="icon-btn" data-action="del-watch" data-sym="${esc(r.w.sym)}" aria-label="Remove ${esc(r.w.sym)} from watchlist">${xIcon}</button></td></tr>`).join('') || '<tr><td colspan="8" class="empty">Your watchlist is empty. Add a stock above.</td></tr>'}
+    </tbody></table></div>
+    <div class="legend" style="margin-top:10px"><span><i style="width:10px;height:10px;border-radius:50%;background:var(--ink)"></i>Last price</span><span><i style="width:2px;height:12px;background:#D97706"></i>Your target</span></div>
+  </section>
+  <div class="row">
+    <section class="card grow2" aria-labelledby="al-h" style="flex:2 1 520px">
+      <div class="card-head" style="margin-bottom:4px"><h2 id="al-h">Alerts</h2><span class="eyebrow num">${alerts.filter((x) => x.a.on && x.s.hit).length} triggered · ${alerts.filter((x) => x.a.on).length} on</span></div>
+      ${alerts.map((x) => `<div class="list-row"><span style="width:72px;flex-shrink:0;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em">${esc(x.s.tag)}</span>
+        <div class="grow"><div class="sym">${esc(x.s.text)}</div></div>
+        ${x.a.on && x.s.hit ? `<span class="badge b-warn">${esc(x.s.now || 'Triggered')}</span>` : ''}
+        <button type="button" class="switch" role="switch" aria-checked="${x.a.on}" aria-label="Alert on or off: ${esc(x.s.text)}" data-action="toggle-alert" data-id="${x.a.id}"><span></span></button>
+        <button class="icon-btn" data-action="del-alert" data-id="${x.a.id}" aria-label="Delete alert: ${esc(x.s.text)}">${xIcon}</button></div>`).join('') || '<div class="empty">No alerts yet. Create one on the right.</div>'}
+      <div class="muted" style="font-size:12px;margin-top:8px">Alerts are checked against the prices you enter, and show on the Overview when triggered.</div>
+    </section>
+    <form class="card stack grow1" data-submit="alert" aria-labelledby="new-h" autocomplete="off">
+      <h2 id="new-h">New alert</h2>
+      <label class="field">When<select name="kind" data-change="alertkind">${kinds.map((k) => `<option value="${k[0]}">${k[1]}</option>`).join('')}</select></label>
+      <label class="field" id="alert-sym-wrap">Stock<input name="sym" list="al-syms" placeholder="e.g. COMB"><datalist id="al-syms">${knownSyms().map((s) => `<option value="${esc(s)}">`).join('')}</datalist></label>
+      <label class="field hidden" id="alert-sector-wrap">Sector<select name="sector">${sectors.map((s) => `<option>${esc(s)}</option>`).join('')}</select></label>
+      <label class="field"><span id="alert-val-label">Price (LKR)</span><input name="value" type="number" min="0" step="0.01" required></label>
+      <button type="submit" class="btn primary">Create alert</button>
+    </form>
+  </div></div>`;
+}
+
+function pageReports() {
+  const c = compute();
+  const yoas = [...new Set(S.txns.map((t) => yoaStart(t.date)).concat([yoaStart(todayISO())]))].sort((a, b) => b - a);
+  if (U.yoa == null || yoas.indexOf(U.yoa) < 0) U.yoa = yoas[0];
+  const y = U.yoa, from = `${y}-04-01`, to = `${y + 1}-03-31`;
+  const inY = (d) => d >= from && d <= to;
+  const sales = c.realised.filter((r) => inY(r.t.date));
+  const divs = c.divs.filter((d) => inY(d.t.date));
+  const tc = sales.reduce((a, r) => a + r.cost, 0), tp = sales.reduce((a, r) => a + r.proceeds, 0);
+  const fees = S.txns.filter((t) => (t.type === 'BUY' || t.type === 'SELL') && inY(t.date)).reduce((a, t) => a + t.fee, 0);
+  const dg = divs.reduce((a, d) => a + d.gross, 0), dw = divs.reduce((a, d) => a + d.wht, 0);
+  const byCo = {}; divs.forEach((d) => { const o = byCo[d.t.sym] || (byCo[d.t.sym] = { g: 0, w: 0, n: 0, k: 0 }); o.g += d.gross; o.w += d.wht; o.n += d.net; o.k++; });
+  const current = y === yoaStart(todayISO());
+  return `<div class="wrap">
+  ${head(`Year of assessment ${yoaLabel(y)} (1 Apr ${y} to ${current ? 'date' : '31 Mar ' + (y + 1)}) · LKR`, 'Reports &amp; tax',
+    `<div class="seg" role="group" aria-label="Year of assessment">${yoas.map((v) => `<button type="button" data-action="yoa" data-v="${v}" aria-pressed="${v === y}">${yoaLabel(v)}</button>`).join('')}</div>`)}
+  <section class="kpis">
+    <div class="card kpi"><div class="label">Net realised gain</div><div class="value ${cls(tp - tc)}">${sg(tp - tc)}</div><div class="sub">${sales.length} sale${sales.length === 1 ? '' : 's'} · after fees</div></div>
+    <div class="card kpi"><div class="label">Dividend income (gross)</div><div class="value">${fmt(dg)}</div><div class="sub">${fmt(dg - dw)} received</div></div>
+    <div class="card kpi"><div class="label">Withholding tax deducted</div><div class="value">${fmt(dw)}</div><div class="sub">Keep the WHT certificates</div></div>
+    <div class="card kpi"><div class="label">Fees paid</div><div class="value">${fmt(fees)}</div><div class="sub">On buys and sells this year</div></div>
+  </section>
+  <section class="card" aria-labelledby="rg-h">
+    <div class="card-head"><h2 id="rg-h">Realised gains and losses</h2><span class="eyebrow">Cost = average cost incl. buy fees · proceeds after sell fees</span></div>
+    <div class="table-box"><table style="min-width:820px"><thead><tr><th class="l">Stock</th><th class="l">Sold</th><th>Qty</th><th>Sell price</th><th>Avg cost</th><th>Cost</th><th>Proceeds</th><th>Gain / loss</th></tr></thead><tbody>
+    ${sales.map((r) => `<tr><td class="l sym">${esc(r.t.sym)}</td><td class="l">${dLabel(r.t.date)}</td><td>${fmt(r.t.qty)}</td><td>${fmt(r.t.price, 2)}</td><td>${fmt(r.avg, 2)}</td><td>${fmt(r.cost)}</td><td>${fmt(r.proceeds)}</td><td class="${cls(r.gain)}" style="font-weight:600">${sg(r.gain)}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">No sales in this year.</td></tr>'}
+    </tbody>${sales.length ? `<tfoot><tr><td class="l" colspan="5">Total</td><td>${fmt(tc)}</td><td>${fmt(tp)}</td><td>${sg(tp - tc)}</td></tr></tfoot>` : ''}</table></div>
+  </section>
+  <section class="card" aria-labelledby="dc-h">
+    <div class="card-head"><h2 id="dc-h">Dividend income by company</h2></div>
+    <div class="table-box"><table style="min-width:600px"><thead><tr><th class="l">Company</th><th>Payments</th><th>Gross</th><th>WHT</th><th>Net received</th></tr></thead><tbody>
+    ${Object.entries(byCo).sort((a, b) => b[1].g - a[1].g).map(([s, o]) => `<tr><td class="l"><div class="sym">${esc(s)}</div><div class="sub-line">${esc(nameOf(s))}</div></td><td>${o.k}</td><td>${fmt(o.g, 2)}</td><td>${fmt(o.w, 2)}</td><td><b>${fmt(o.n, 2)}</b></td></tr>`).join('') || '<tr><td colspan="5" class="empty">No dividends in this year.</td></tr>'}
+    </tbody>${divs.length ? `<tfoot><tr><td class="l" colspan="2">Total</td><td>${fmt(dg, 2)}</td><td>${fmt(dw, 2)}</td><td>${fmt(dg - dw, 2)}</td></tr></tfoot>` : ''}</table></div>
+  </section>
+  <div class="row">
+    <section class="card grow2 no-print" aria-labelledby="dl-h" style="flex:3 1 520px">
+      <h2 id="dl-h" style="margin-bottom:4px">Download reports</h2><div class="eyebrow" style="margin-bottom:8px">CSV files open in Excel. "Print / PDF" prints this page; choose "Save as PDF" as the printer.</div>
+      ${[['cg', 'Capital gains statement', 'Every sale this year with cost, proceeds and gain'], ['div', 'Dividend income statement', 'Gross, WHT and net for each payment this year'],
+        ['ledger', 'Transaction ledger', 'All buys, sells, dividends and cash this year'], ['holdings', 'Holdings statement', 'Your positions and values today']].map((r) => `
+        <div class="list-row" style="flex-wrap:wrap"><div class="grow" style="flex:1 1 240px"><div class="sym">${r[1]}</div><div class="sub-line">${r[2]}</div></div>
+        <button class="btn sm" data-action="report" data-v="${r[0]}">CSV</button></div>`).join('')}
+      <div class="list-row"><div class="grow"><div class="sym">This tax-year summary</div><div class="sub-line">Everything on this page</div></div><button class="btn sm" data-action="print">Print / PDF</button></div>
+    </section>
+    <aside class="card grow1 stack" style="background:var(--warn-bg);border-color:var(--warn-bd);color:#7C2D12;font-size:13px;gap:10px" aria-labelledby="tn-h">
+      <h2 id="tn-h" style="color:#7C2D12">Before you file</h2>
+      <p style="margin:0">Sri Lanka's year of assessment runs from 1 April to 31 March.</p>
+      <p style="margin:0">Match the dividend totals against the WHT certificates from each company or your broker.</p>
+      <p style="margin:0">Whether gains on CSE-listed shares are taxable depends on the current Inland Revenue rules. Confirm with a tax adviser before you file.</p>
+      <p style="margin:0;font-weight:600">These reports are records, not tax advice.</p>
+    </aside>
+  </div></div>`;
+}
+
+function pageSettings() {
+  const st = S.settings;
+  const last = (() => { try { return localStorage.getItem(KEY + '.lastBackup'); } catch (e) { return null; } })();
+  return `<div class="wrap">
+  ${head('Defaults, backups and your data', 'Settings &amp; backup')}
+  <form class="card stack" data-submit="settings" style="max-width:760px" aria-labelledby="def-h">
+    <h2 id="def-h">Defaults</h2>
+    <div class="form-grid">
+      <label class="field">Trading fees (% of trade)<input name="feeRate" type="number" min="0" step="0.01" value="${st.feeRate}"><small>Brokerage plus CSE, SEC and CDS levies. Use your broker's rate.</small></label>
+      <label class="field">Dividend withholding tax (%)<input name="wht" type="number" min="0" step="0.1" value="${st.wht}"><small>Check the current rate with your broker.</small></label>
+      <label class="field">Sector limit (% of portfolio)<input name="sectorLimit" type="number" min="0" max="100" step="1" value="${st.sectorLimit}"><small>The Overview warns when a sector goes over this.</small></label>
+    </div>
+    <div><button class="btn primary" type="submit">Save defaults</button></div>
+  </form>
+  <section class="card stack" style="max-width:760px" aria-labelledby="bk-h">
+    <h2 id="bk-h">Backup</h2>
+    <div class="muted" style="font-size:13px">Your data is stored only in this browser on this device (your laptop and phone each keep their own copy). If you clear your browsing data or change browsers, it's gone, so download a backup regularly and keep it somewhere safe (e.g. a USB drive or cloud folder).</div>
+    <div class="muted" style="font-size:13px">Last backup: <b>${last ? dLabel(last) : 'never'}</b></div>
+    <div class="row" style="gap:8px"><button class="btn primary" data-action="backup">Download backup</button><button class="btn" data-action="restore">Restore from backup</button></div>
+  </section>
+  <section class="card stack" style="max-width:760px" aria-labelledby="dz-h">
+    <h2 id="dz-h">Your data</h2>
+    <div class="muted" style="font-size:13px">${S.txns.length} transactions · ${Object.keys(S.stocks).length} stocks · ${S.watch.length} on watchlist · ${S.alerts.length} alerts${S.sample ? ' · <b>currently sample data</b>' : ''}</div>
+    <div class="row" style="gap:8px"><button class="btn" data-action="load-sample">Load sample data</button><button class="btn danger" data-action="wipe">Delete all data</button></div>
+  </section></div>`;
+}
+
+/* ---------- sample data ---------- */
+function sampleState() {
+  const s = blankState(); s.sample = true;
+  const st = (sym, name, sector) => { s.stocks[sym] = { name, sector }; };
+  st('COMB.N0000', 'Commercial Bank of Ceylon', 'Banks'); st('HNB.N0000', 'Hatton National Bank', 'Banks'); st('SAMP.N0000', 'Sampath Bank', 'Banks');
+  st('JKH.N0000', 'John Keells Holdings', 'Diversified'); st('HAYL.N0000', 'Hayleys', 'Diversified'); st('LOLC.N0000', 'LOLC Holdings', 'Diversified');
+  st('DIAL.N0000', 'Dialog Axiata', 'Telecom'); st('TKYO.X0000', 'Tokyo Cement (non-voting)', 'Manufacturing'); st('CTC.N0000', 'Ceylon Tobacco Company', 'Consumer');
+  st('DIST.N0000', 'Distilleries Company of Sri Lanka', 'Beverage & Food'); st('CARG.N0000', 'Cargills (Ceylon)', 'Consumer'); st('SLTL.N0000', 'Sri Lanka Telecom', 'Telecom');
+  st('ACL.N0000', 'ACL Cables', 'Capital Goods'); st('LIOC.N0000', 'Lanka IOC', 'Energy');
+  let n = 0; const fr = s.settings.feeRate / 100;
+  const add = (type, date, sym, qty, price, extra) => { const t = Object.assign({ id: uid() + (n++), type, date, sym, qty, price, fee: 0, wht: 0, amount: 0, note: '', created: n }, extra || {});
+    if (type === 'BUY' || type === 'SELL') t.fee = Math.round(qty * price * fr * 100) / 100;
+    if (type === 'DIV') t.wht = Math.round(qty * price * 0.15 * 100) / 100;
+    s.txns.push(t); };
+  add('DEP', '2025-01-02', '', 0, 0, { amount: 3000000, note: 'Initial deposit' });
+  add('BUY', '2025-01-06', 'COMB.N0000', 6000, 98.5); add('BUY', '2025-01-08', 'JKH.N0000', 30000, 19.2); add('BUY', '2025-02-03', 'DIAL.N0000', 30000, 11.7);
+  add('BUY', '2025-02-14', 'HNB.N0000', 2000, 192); add('BUY', '2025-03-12', 'DIST.N0000', 2000, 33.5); add('BUY', '2025-04-10', 'SAMP.N0000', 3000, 82);
+  add('DIV', '2025-04-22', 'COMB.N0000', 6000, 4.5, { note: 'Final dividend' });
+  add('DEP', '2025-06-02', '', 0, 0, { amount: 1000000 });
+  add('BUY', '2025-06-05', 'HAYL.N0000', 4000, 98); add('BUY', '2025-07-01', 'TKYO.X0000', 6000, 51.2); add('BUY', '2025-08-11', 'CTC.N0000', 250, 1240);
+  add('DIV', '2025-09-15', 'HNB.N0000', 2000, 8.5); add('BUY', '2025-10-02', 'LOLC.N0000', 600, 520);
+  add('DIV', '2025-11-20', 'JKH.N0000', 30000, 0.15); add('DIV', '2026-02-18', 'DIAL.N0000', 30000, 0.28); add('DIV', '2026-03-10', 'CTC.N0000', 250, 57.5);
+  add('DIV', '2026-03-24', 'COMB.N0000', 6000, 2); add('DIV', '2026-05-08', 'HNB.N0000', 2000, 7.5); add('DIV', '2026-06-12', 'SAMP.N0000', 3000, 3);
+  add('BUY', '2026-10-21', 'DIAL.N0000', 10000, 12.1); add('BUY', '2026-11-03', 'TKYO.X0000', 2000, 55.8);
+  add('DEP', '2026-11-15', '', 0, 0, { amount: 200000 });
+  add('SELL', '2026-11-20', 'DIST.N0000', 2000, 41.2); add('DIV', '2026-11-28', 'COMB.N0000', 6000, 3, { note: 'Final dividend' });
+  add('BUY', '2026-12-05', 'HNB.N0000', 500, 279);
+  const P = { 'COMB.N0000': [128, 126.5], 'HNB.N0000': [285.5, 283], 'JKH.N0000': [21.4, 21.3], 'DIAL.N0000': [12.9, 13], 'TKYO.X0000': [61.1, 60.2], 'HAYL.N0000': [112.25, 112],
+    'SAMP.N0000': [104.6, 104], 'CTC.N0000': [1195, 1200], 'LOLC.N0000': [468, 473.2], 'DIST.N0000': [40.8, 41], 'CARG.N0000': [395, 391.9], 'SLTL.N0000': [98.4, 96.4],
+    'ACL.N0000': [112.5, 113.9], 'LIOC.N0000': [138, 137.6] };
+  const d = todayISO(); Object.keys(P).forEach((k) => { s.prices[k] = { ltp: P[k][0], prev: P[k][1], date: d }; });
+  s.watch = [['DIST.N0000', 36, 30.1, 46.5, 'Re-buy after November sale'], ['CARG.N0000', 360, 310, 420, 'Wait for a pullback'], ['SLTL.N0000', 90, 62, 104, 'Adds telecom exposure'],
+    ['ACL.N0000', 115, 78, 130, 'Under target: review'], ['LIOC.N0000', 125, 104, 152, 'Dividend income idea']].map((w) => ({ sym: w[0], target: w[1], lo52: w[2], hi52: w[3], note: w[4] }));
+  s.alerts = [['below', 'ACL.N0000', 115, true], ['above', 'JKH.N0000', 21, true], ['cost', 'LOLC.N0000', 10, true], ['sector', 'Banks', 35, true], ['above', 'COMB.N0000', 140, true], ['portfolio', '', 3, false]]
+    .map((a) => ({ id: uid() + a[1] + a[0], kind: a[0], sym: a[1], value: a[2], on: a[3] }));
+  const nd = (days) => { const x = new Date(); x.setDate(x.getDate() + days); return x.toISOString().slice(0, 10); };
+  s.upcoming = [{ id: uid() + 'u1', sym: 'SAMP.N0000', label: 'Interim dividend', xd: nd(7), pay: nd(20), dps: 2.5 }, { id: uid() + 'u2', sym: 'HAYL.N0000', label: 'Interim dividend', xd: nd(10), pay: nd(30), dps: 1.5 }];
+  // synthetic history so the chart has something to show (sample only)
+  S = s; const c = compute(); const base = c.total, dep = c.deposits;
+  for (let i = 23; i >= 1; i--) { const x = new Date(); x.setDate(x.getDate() - i * 16); const f = 1 - i * 0.012 + Math.sin(i) * 0.012;
+    s.snapshots.push({ date: x.toISOString().slice(0, 10), total: Math.round(base * f), deposits: i > 2 ? dep - 200000 : dep }); }
+  return s;
+}
+
+/* ---------- routing & render ---------- */
+const PAGES = { overview: pageOverview, holdings: pageHoldings, transactions: pageTransactions, dividends: pageDividends, watchlist: pageWatchlist, reports: pageReports, settings: pageSettings };
+function route() { const r = (location.hash.replace(/^#\/?/, '') || 'overview').split('?')[0]; return PAGES[r] ? r : 'overview'; }
+function render(keepScroll) {
+  const r = route(), y = window.scrollY;
+  $('#app').innerHTML = PAGES[r]();
+  document.querySelectorAll('.nav-links a').forEach((a) => a.classList.toggle('active', a.dataset.route === r));
+  document.title = { overview: 'Overview', holdings: 'Holdings', transactions: 'Transactions', dividends: 'Dividends', watchlist: 'Watchlist & alerts', reports: 'Reports & tax', settings: 'Settings' }[r] + ' · Stockbook';
+  const sortSel = document.querySelector('[data-change="hsort"]'); if (sortSel) sortSel.value = U.hSort;
+  if (r === 'transactions') updateTxSummary(false);
+  $('#nav-status').textContent = S.sample ? 'Showing sample data' : 'Prices you enter';
+  if (keepScroll) window.scrollTo(0, y);
+}
+window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+
+/* ---------- actions ---------- */
+function setPrice(sym, v) {
+  const d = todayISO(), old = S.prices[sym];
+  if (!v) { delete S.prices[sym]; return; }
+  if (old && old.date !== d) S.prices[sym] = { ltp: v, prev: old.ltp, date: d };
+  else S.prices[sym] = { ltp: v, prev: old ? old.prev : v, date: d };
+}
+const ACTIONS = {
+  range: (el) => { U.chartRange = el.dataset.v; render(true); },
+  hfilter: (el) => { U.hFilter = el.dataset.v; render(true); },
+  divyear: (el) => { U.divYear = el.dataset.v; render(true); },
+  yoa: (el) => { U.yoa = +el.dataset.v; render(true); },
+  txtype: (el) => { U.txDraft = Object.assign(readTxForm() || {}, { fee: '', wht: '' }); U.txType = el.dataset.v; render(true); },
+  txreset: () => { U.txDraft = {}; setTimeout(() => render(true), 0); },
+  'go-div': () => { U.txType = 'DIV'; U.txDraft = {}; location.hash = '#/transactions'; },
+  'toggle-paste': () => { U.pasteOpen = !U.pasteOpen; render(true); if (U.pasteOpen) $('#paste-box').focus(); },
+  'apply-paste': () => {
+    const lines = $('#paste-box').value.split(/\r?\n/); let ok = 0; const bad = [];
+    const syms = knownSyms();
+    lines.forEach((ln) => { ln = ln.trim(); if (!ln) return;
+      const parts = ln.split(/[\s,;\t]+/).filter(Boolean); const raw = (parts[0] || '').toUpperCase();
+      const sym = syms.find((s) => s === raw || short(s) === raw) || normSym(raw);
+      const ltp = num(parts[1]), prev = num(parts[2]);
+      if (!ltp) { bad.push(ln); return; }
+      setPrice(sym, ltp); if (prev) S.prices[sym].prev = prev; ok++; });
+    U.pasteOpen = false; save(`Updated ${ok} price${ok === 1 ? '' : 's'}${bad.length ? `. Skipped ${bad.length} line(s) I couldn't read.` : ''}`); render(true);
+  },
+  'del-tx': (el) => { const t = S.txns.find((x) => x.id === el.dataset.id); if (!t) return;
+    if (!confirm(`Delete this ${TYPES[t.type].toLowerCase()}${t.sym ? ' of ' + t.sym : ''} on ${dLabel(t.date)}? This can't be undone.`)) return;
+    S.txns = S.txns.filter((x) => x.id !== t.id); save('Transaction deleted'); render(true); },
+  'del-watch': (el) => { S.watch = S.watch.filter((w) => w.sym !== el.dataset.sym); save('Removed from watchlist'); render(true); },
+  'toggle-alert': (el) => { const a = S.alerts.find((x) => x.id === el.dataset.id); if (a) { a.on = !a.on; save(); render(true); } },
+  'del-alert': (el) => { S.alerts = S.alerts.filter((x) => x.id !== el.dataset.id); save('Alert deleted'); render(true); },
+  'del-up': (el) => { S.upcoming = S.upcoming.filter((x) => x.id !== el.dataset.id); save(); render(true); },
+  'up-received': (el) => { const u = S.upcoming.find((x) => x.id === el.dataset.id); if (!u) return; const c = compute();
+    U.txType = 'DIV'; U.txDraft = { sym: u.sym, qty: (c.pos[u.sym] || {}).qty || '', price: u.dps, date: u.pay && u.pay <= todayISO() ? u.pay : todayISO(), note: u.label || '', _fromUp: u.id };
+    location.hash = '#/transactions'; setTimeout(() => updateTxSummary(true), 0); },
+  print: () => window.print(),
+  report: (el) => exportReport(el.dataset.v),
+  'export-holdings': () => exportReport('holdings'),
+  'export-ledger': () => exportReport('ledger-all'),
+  backup: () => { download(`stockbook-backup-${todayISO()}.json`, JSON.stringify(S, null, 2), 'application/json');
+    try { localStorage.setItem(KEY + '.lastBackup', todayISO()); } catch (e) { /* ignore */ } toast('Backup downloaded. Keep it somewhere safe.'); render(true); },
+  restore: () => $('#restore-file').click(),
+  'load-sample': () => { if (S.txns.length && !confirm('Replace everything in Stockbook with sample data? Download a backup first if you want to keep your data.')) return;
+    S = sampleState(); save('Sample data loaded'); location.hash = '#/overview'; render(); },
+  wipe: () => { if (!confirm('Delete ALL your Stockbook data from this browser? This cannot be undone unless you have a backup.')) return;
+    S = blankState(); save('All data deleted'); location.hash = '#/overview'; render(); }
+};
+document.addEventListener('click', (e) => { const el = e.target.closest('[data-action]'); if (el && ACTIONS[el.dataset.action]) { if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault(); ACTIONS[el.dataset.action](el, e); } });
+
+const CHANGES = {
+  hsort: (el) => { U.hSort = el.value; render(true); },
+  price: (el) => { setPrice(el.dataset.sym, num(el.value)); save(`Price saved for ${short(el.dataset.sym)}`); render(true); },
+  txfilter: (el) => { U.txFilter = el.value; render(true); },
+  txsearch: (el) => { U.txSearch = el.value.trim(); render(true); },
+  alertkind: (el) => { const k = el.value; const f = el.form;
+    $('#alert-sym-wrap').classList.toggle('hidden', k === 'sector' || k === 'portfolio'); $('#alert-sector-wrap').classList.toggle('hidden', k !== 'sector');
+    $('#alert-val-label').textContent = { above: 'Price (LKR)', below: 'Price (LKR)', day: 'Change (%)', cost: 'Drop (%)', sector: 'Share of portfolio (%)', portfolio: 'Change (%)' }[k];
+    f.elements.value.step = k === 'above' || k === 'below' ? '0.01' : '0.1'; }
+};
+document.addEventListener('change', (e) => { const el = e.target.closest('[data-change]'); if (el && CHANGES[el.dataset.change]) CHANGES[el.dataset.change](el, e); });
+document.addEventListener('input', (e) => { const el = e.target.closest('[data-input]'); if (!el) return;
+  if (el.dataset.input === 'txfee') el.dataset.touched = el.value ? '1' : '';
+  updateTxSummary(el.dataset.input === 'txcalc'); });
+
+const SUBMITS = {
+  tx: (f) => {
+    const d = {}; new FormData(f).forEach((v, k) => { d[k] = v; });
+    const T = U.txType, c = compute();
+    const t = { id: uid(), type: T, date: d.date, sym: '', qty: 0, price: 0, fee: 0, wht: 0, amount: 0, note: (d.note || '').trim(), created: Date.now() };
+    if (T === 'DEP' || T === 'WDL') {
+      t.amount = num(d.amount); if (t.amount <= 0) return toast('Enter an amount above zero.');
+      if (T === 'WDL' && t.amount > c.cash + 0.005 && !confirm('This is more than your recorded cash. Save anyway?')) return;
+    } else {
+      t.sym = normSym(d.sym); t.qty = num(d.qty); t.price = num(d.price);
+      if (!t.sym || t.qty <= 0 || t.price <= 0) return toast('Fill in the stock, quantity and price.');
+      if (T === 'BUY' || T === 'SELL') t.fee = d.fee === '' ? Math.round(t.qty * t.price * S.settings.feeRate) / 100 : num(d.fee);
+      if (T === 'DIV') t.wht = d.wht === '' ? Math.round(t.qty * t.price * S.settings.wht) / 100 : num(d.wht);
+      if (T === 'SELL') { const held = (c.pos[t.sym] || {}).qty || 0; if (t.qty > held) return toast(`You only hold ${fmt(held)} shares of ${t.sym}.`); }
+      if (T === 'BUY' && !S.stocks[t.sym]) S.stocks[t.sym] = { name: (d.name || '').trim(), sector: (d.sector || '').trim() || 'Other' };
+    }
+    S.txns.push(t);
+    if (U.txDraft._fromUp) S.upcoming = S.upcoming.filter((u) => u.id !== U.txDraft._fromUp);
+    if (S.sample && !confirm('You are adding to sample data. Keep going? (Choose Cancel to start fresh: Settings > Delete all data.)')) { S.txns.pop(); return; }
+    U.txDraft = { date: d.date };
+    save(`${TYPES[T]} saved`); render(true);
+  },
+  upcoming: (f) => { const d = Object.fromEntries(new FormData(f));
+    S.upcoming.push({ id: uid(), sym: normSym(d.sym), label: d.label.trim(), xd: d.xd, pay: d.pay, dps: num(d.dps) }); save('Upcoming dividend added'); render(true); },
+  watch: (f) => { const d = Object.fromEntries(new FormData(f)); const sym = normSym(d.sym);
+    if (S.watch.some((w) => w.sym === sym)) return toast(`${sym} is already on your watchlist.`);
+    if (d.name.trim() && !S.stocks[sym]) S.stocks[sym] = { name: d.name.trim(), sector: 'Other' };
+    S.watch.push({ sym, target: num(d.target), lo52: num(d.lo52), hi52: num(d.hi52), note: d.note.trim() }); save(`${short(sym)} added to watchlist`); render(true); },
+  alert: (f) => { const d = Object.fromEntries(new FormData(f));
+    let sym = d.kind === 'sector' ? d.sector : d.kind === 'portfolio' ? '' : normSym(d.sym);
+    if (!sym && d.kind !== 'portfolio') return toast('Choose a stock for this alert.');
+    S.alerts.unshift({ id: uid(), kind: d.kind, sym, value: num(d.value), on: true }); save('Alert created'); render(true); },
+  settings: (f) => { const d = Object.fromEntries(new FormData(f));
+    S.settings = { feeRate: num(d.feeRate), wht: num(d.wht), sectorLimit: num(d.sectorLimit) }; save('Defaults saved'); render(true); }
+};
+document.addEventListener('submit', (e) => { const f = e.target.closest('form[data-submit]'); if (f) { e.preventDefault(); SUBMITS[f.dataset.submit](f); } });
+
+$('#restore-file').addEventListener('change', (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    try {
+      const d = JSON.parse(rd.result);
+      if (!d || !Array.isArray(d.txns) || typeof d.settings !== 'object') throw new Error('bad');
+      if (!confirm(`Restore this backup (${d.txns.length} transactions)? It replaces what's in Stockbook now.`)) return;
+      const base = blankState(); S = Object.assign(base, d, { settings: Object.assign(base.settings, d.settings) });
+      save('Backup restored'); location.hash = '#/overview'; render();
+    } catch (err) { toast("That file isn't a Stockbook backup."); }
+    e.target.value = '';
+  };
+  rd.readAsText(file);
+});
+
+/* ---------- CSV exports ---------- */
+function exportReport(kind) {
+  const c = compute(), y = U.yoa != null ? U.yoa : yoaStart(todayISO());
+  const from = `${y}-04-01`, to = `${y + 1}-03-31`, inY = (d) => d >= from && d <= to, tag = yoaLabel(y).replace('/', '-');
+  if (kind === 'holdings') {
+    const rows = [['Symbol', 'Company', 'Sector', 'Quantity', 'Average cost', 'Last price', 'Cost', 'Market value', 'Unrealised P/L', 'Return %', 'Weight %']];
+    c.holdings.forEach((h) => rows.push([h.sym, h.name, h.sector, h.qty, h.avg.toFixed(4), h.ltp.toFixed(2), h.cost.toFixed(2), h.value.toFixed(2), h.pl.toFixed(2), h.plPct.toFixed(2), h.weight.toFixed(2)]));
+    rows.push(['Cash', '', '', '', '', '', '', c.cash.toFixed(2)]);
+    rows.push(['Total', '', '', '', '', '', c.invested.toFixed(2), c.total.toFixed(2), (c.value - c.invested).toFixed(2)]);
+    return download(`stockbook-holdings-${todayISO()}.csv`, csv(rows), 'text/csv');
+  }
+  if (kind === 'cg') {
+    const rows = [['Sell date', 'Symbol', 'Quantity', 'Sell price', 'Sell fees', 'Average cost per share', 'Cost', 'Proceeds', 'Gain / loss']];
+    c.realised.filter((r) => inY(r.t.date)).forEach((r) => rows.push([r.t.date, r.t.sym, r.t.qty, r.t.price, r.fee.toFixed(2), r.avg.toFixed(4), r.cost.toFixed(2), r.proceeds.toFixed(2), r.gain.toFixed(2)]));
+    return download(`stockbook-capital-gains-${tag}.csv`, csv(rows), 'text/csv');
+  }
+  if (kind === 'div') {
+    const rows = [['Date', 'Symbol', 'Company', 'Shares', 'Dividend per share', 'Gross', 'WHT', 'Net', 'Note']];
+    c.divs.filter((d) => inY(d.t.date)).forEach((d) => rows.push([d.t.date, d.t.sym, nameOf(d.t.sym), d.t.qty, d.t.price, d.gross.toFixed(2), d.wht.toFixed(2), d.net.toFixed(2), d.t.note]));
+    return download(`stockbook-dividends-${tag}.csv`, csv(rows), 'text/csv');
+  }
+  const all = kind === 'ledger-all';
+  const rows = [['Date', 'Type', 'Symbol', 'Quantity', 'Price', 'Fees', 'WHT', 'Amount', 'Net cash effect', 'Note']];
+  S.txns.slice().sort((a, b) => a.date.localeCompare(b.date)).filter((t) => all || inY(t.date))
+    .forEach((t) => rows.push([t.date, TYPES[t.type], t.sym, t.qty || '', t.price || '', t.fee || '', t.wht || '', t.amount || '', txAmount(t).toFixed(2), t.note]));
+  download(all ? `stockbook-transactions-${todayISO()}.csv` : `stockbook-ledger-${tag}.csv`, csv(rows), 'text/csv');
+}
+
+if (S.txns.length && !S.snapshots.some((s) => s.date === todayISO())) save();
+render();
+
+// Offline support + "install on phone". Only works when served over https (or localhost), not from a file.
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+  navigator.serviceWorker.register('sw.js').catch(() => { /* not critical */ });
+}
