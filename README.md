@@ -19,9 +19,7 @@ Double-click **Add desktop shortcut.cmd** in this folder. It puts a Stockbook sh
 ## Stockbook on your phone
 Stockbook installs on a phone as an app (icon on the home screen, full screen, works offline). A phone can't open files from your laptop, so the app files first need to be put on a free website host. This only uploads the app itself; **your portfolio data is never uploaded**, and each device keeps its own data.
 
-**1. Put the app online (once).** Upload everything in this folder, *except* `stockbook.ico` and `Add desktop shortcut.cmd` (which are for Windows), to a free static host, for example:
-- **GitHub Pages:** create a free GitHub account › New repository › "uploading an existing file" › drag the files and the `icons` folder in › Commit. Then go to Settings › Pages › Branch: main › Save. After a minute you get an address like `https://yourname.github.io/stockbook/`.
-- **Netlify:** sign up free › Add new site › Deploy manually › drag the whole Stockbook folder in. You get an address like `https://something.netlify.app`.
+**1. The app is online (done).** Your Stockbook address is **https://ujithskbj-source.github.io/stockbook/**. It is hosted free on GitHub Pages, from the repository `ujithskbj-source/stockbook`. Only the app files are there; your portfolio data never is.
 
 **2. Install it on the phone.**
 - **iPhone:** open the address in **Safari** › Share button › **Add to Home Screen**.
@@ -31,7 +29,15 @@ Stockbook installs on a phone as an app (icon on the home screen, full screen, w
 
 Laptop and phone don't sync automatically. Pick one as your main device, and move a fresh backup across when you switch.
 
-**Updating the phone app:** upload the changed files to the host again, after changing `VERSION` in `sw.js` (for example to `stockbook-v2`). The phone picks up the new version the next time it opens Stockbook while online.
+**Updating the phone app:** after changing Stockbook's files, change `VERSION` in `sw.js` (for example to `stockbook-v2`), then run these in PowerShell in this folder:
+
+```
+git add -A
+git commit -m "Update Stockbook"
+git push
+```
+
+GitHub Pages republishes within a minute or two. The phone picks up the new version the next time it opens Stockbook while online.
 
 ## First steps
 1. **Transactions › Deposit**: enter the cash you put into your CDS / broker account.
