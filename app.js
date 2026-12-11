@@ -4,6 +4,8 @@
 'use strict';
 
 const BASE_KEY = 'stockbook.v1', USERS_KEY = 'stockbook.users', THEME_KEY = 'stockbook.theme';
+const NAME_ACRONYMS = new Set(['PLC', 'HNB', 'DFCC', 'NDB', 'NTB', 'CIC', 'ACL', 'LOLC', 'IOC', 'HDFC', 'CDB', 'JKH', 'SLT', 'CSE', 'LTD', 'BPPL', 'MTD', 'UK', 'USA', 'II', 'III', 'IV', 'HHL', 'RIL', 'PGP']);
+const NAME_SMALL = new Set(['of', 'and', 'the', 'for', 'in', 'on', 'at', 'to', 'by', '&']);
 const SECTORS = ['Banks', 'Diversified', 'Telecom', 'Manufacturing', 'Consumer', 'Beverage & Food', 'Capital Goods',
   'Energy', 'Materials', 'Insurance', 'Finance', 'Hotels & Travel', 'Healthcare', 'Real Estate', 'Plantations', 'Utilities', 'Other'];
 const PALETTE = ['#0F766E', '#5EEAD4', '#1E3A8A', '#93C5FD', '#D97706', '#FCD34D', '#7C3AED', '#C4B5FD', '#BE185D', '#94A3B8'];
@@ -57,7 +59,7 @@ function load() {
     const raw = localStorage.getItem(KEY());
     if (raw) {
       const d = JSON.parse(raw);
-      return Object.assign(base, d, { settings: Object.assign(base.settings, d.settings || {}) });
+      return tidyNames(Object.assign(base, d, { settings: Object.assign(base.settings, d.settings || {}) }));
     }
   } catch (e) { /* storage blocked: start empty */ }
   return base;
@@ -82,7 +84,29 @@ function todayISO() { const d = new Date(); d.setMinutes(d.getMinutes() - d.getT
 function dLabel(iso) { if (!iso) return '—'; const [y, m, d] = iso.split('-'); return `${+d} ${MONTHS[+m - 1]} ${y}`; }
 function normSym(s) { s = String(s || '').trim().toUpperCase().replace(/\s+/g, ''); if (s && s.indexOf('.') < 0) s += '.N0000'; return s; }
 function short(sym) { return String(sym).split('.')[0]; }
-function nameOf(sym) { return (S.stocks[sym] && S.stocks[sym].name) || (CSE_MAP.get(sym) || {}).name || ''; }
+// Company names are shown the way the CSE writes them: "Capital Alliance PLC" - capitalised words (not ALL CAPS or all
+// lowercase), short words like "of"/"and" in lowercase, known abbreviations kept upper case, and "PLC" at the end.
+function formatName(raw) {
+  let s = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  let tail = '';
+  const m = s.match(/\s*(\((?:non[\s-]*voting|voting)\))\s*$/i);
+  if (m) { tail = ' (' + (/non/i.test(m[1]) ? 'Non-Voting' : 'Voting') + ')'; s = s.slice(0, m.index).trim(); }
+  s = s.replace(/[\s,]*\b(p\.?\s*l\.?\s*c\.?|public\s+limited\s+company)\s*$/i, '').trim(); // drop any PLC; added back once below
+  const shouting = s === s.toUpperCase(); // ALL CAPS input: re-case every word; otherwise keep short all-caps words the user typed on purpose
+  const word = (w, i) => {
+    if (!shouting && /^[A-Z]{2,5}$/.test(w.replace(/[^A-Za-z]/g, "")) && w === w.toUpperCase()) return w;
+    if (NAME_ACRONYMS.has(w.replace(/[^A-Za-z]/g, '').toUpperCase()) && /^[^A-Za-z]*[A-Za-z]+[^A-Za-z]*$/.test(w)) return w.toUpperCase();
+    if (/[a-z]/.test(w) && /[A-Z]/.test(w.slice(1))) return w;            // deliberate mixed case, e.g. "McLarens", "SriLankan"
+    const lw = w.toLowerCase();
+    if (i > 0 && NAME_SMALL.has(lw)) return lw;
+    return lw.replace(/(^|[(\-/.'’])([a-z])/g, (all, p, c) => (p === "'" || p === '’' ? p + c : p + c.toUpperCase())); // "people's", "(ceylon)", "co-op"
+  };
+  s = s.split(' ').map(word).join(' ');
+  return s ? s + ' PLC' + tail : '';
+}
+function nameOf(sym) { return formatName(S.stocks[sym] && S.stocks[sym].name) || (CSE_MAP.get(sym) || {}).name || ''; }
+function tidyNames(state) { Object.keys(state.stocks || {}).forEach((k) => { const x = state.stocks[k]; if (x && x.name) x.name = formatName(x.name); }); return state; }
 function symCell(sym) { const n = nameOf(sym); return `<div class="sym">${esc(sym)}</div>${n ? `<div class="sub-line">${esc(n)}</div>` : ''}`; }
 function sectorOf(sym) { const own = S.stocks[sym] && S.stocks[sym].sector; return (own && own !== 'Other' ? own : (CSE_MAP.get(sym) || {}).sector) || own || 'Other'; }
 function yoaStart(iso) { const y = +iso.slice(0, 4), m = +iso.slice(5, 7); return m >= 4 ? y : y - 1; }
@@ -96,11 +120,11 @@ function knownSyms() {
 
 /* ---------- symbol suggestions & auto-fill ---------- */
 // Directory = built-in CSE list (cse-companies.js) + every stock this user has added (theirs win).
-const CSE_MAP = new Map((window.CSE_COMPANIES || []).map((r) => [r[0], { sym: r[0], name: r[1], sector: r[2] }]));
+const CSE_MAP = new Map((window.CSE_COMPANIES || []).map((r) => [r[0], { sym: r[0], name: formatName(r[1]), sector: r[2] }]));
 function directory() {
   const m = new Map(CSE_MAP);
   knownSyms().forEach((s) => { const b = CSE_MAP.get(s) || {}, x = S.stocks[s] || {};
-    m.set(s, { sym: s, name: x.name || b.name || '', sector: (x.sector && x.sector !== 'Other' ? x.sector : b.sector) || x.sector || 'Other', mine: true }); });
+    m.set(s, { sym: s, name: formatName(x.name) || b.name || '', sector: (x.sector && x.sector !== 'Other' ? x.sector : b.sector) || x.sector || 'Other', mine: true }); });
   return m;
 }
 function lookupSym(raw) {
@@ -928,7 +952,7 @@ const ACTIONS = {
     const n = prompt('Company name for ' + sym + ':', cur.name || b.name || ''); if (n === null) return;
     const s = prompt('Sector for ' + sym + ' (e.g. ' + SECTORS.slice(0, 4).join(', ') + '):', cur.sector && cur.sector !== 'Other' ? cur.sector : b.sector || cur.sector || 'Other'); if (s === null) return;
     const sec = SECTORS.find((x) => x.toLowerCase() === s.trim().toLowerCase()) || s.trim() || 'Other';
-    S.stocks[sym] = { name: n.trim(), sector: sec }; save('Saved ' + short(sym) + ' details'); render(true); },
+    S.stocks[sym] = { name: formatName(n), sector: sec }; save('Saved ' + short(sym) + ' details'); render(true); },
   'switch-user': (el) => switchUser(el.dataset.id),
   'rename-user': (el) => { const u = USERS.list.find((x) => x.id === el.dataset.id); if (!u) return;
     const n = cleanName(prompt('New name for this user:', u.name)); if (!n || n === u.name) return;
@@ -985,7 +1009,7 @@ const SUBMITS = {
     if (bad) return toast(bad.id === t.id ? `On ${dLabel(t.date)} you held fewer than ${fmt(t.qty)} shares of ${short(t.sym)}. Check the date and quantity.`
       : `This would make your sale of ${fmt(bad.qty)} ${short(bad.sym)} on ${dLabel(bad.date)} more shares than you held. Edit that sale first.`);
     if (!orig && S.sample && !confirm('You are adding to sample data. Keep going? (Choose Cancel to start fresh: Settings > Delete this user\'s data.)')) return;
-    if (T === 'BUY' && (!S.stocks[t.sym] || !S.stocks[t.sym].name)) { const b = CSE_MAP.get(t.sym) || {}; S.stocks[t.sym] = { name: (d.name || '').trim() || b.name || '', sector: (d.sector || '').trim() || b.sector || 'Other' }; }
+    if (T === 'BUY' && (!S.stocks[t.sym] || !S.stocks[t.sym].name)) { const b = CSE_MAP.get(t.sym) || {}; S.stocks[t.sym] = { name: formatName(d.name) || b.name || '', sector: (d.sector || '').trim() || b.sector || 'Other' }; }
     if (orig) { S.txns = S.txns.map((x) => (x.id === orig.id ? t : x)); U.editId = null; U.txDraft = {}; save(`${TYPES[T]} updated`); render(true); return; }
     S.txns.push(t);
     if (U.txDraft._fromUp) S.upcoming = S.upcoming.filter((u) => u.id !== U.txDraft._fromUp);
@@ -996,7 +1020,7 @@ const SUBMITS = {
     S.upcoming.push({ id: uid(), sym: normSym(d.sym), label: d.label.trim(), xd: d.xd, pay: d.pay, dps: num(d.dps) }); save('Upcoming dividend added'); render(true); },
   watch: (f) => { const d = Object.fromEntries(new FormData(f)); const sym = normSym(d.sym);
     if (S.watch.some((w) => w.sym === sym)) return toast(`${sym} is already on your watchlist.`);
-    if (!S.stocks[sym]) { const b = CSE_MAP.get(sym) || {}; if (d.name.trim() || b.name) S.stocks[sym] = { name: d.name.trim() || b.name, sector: b.sector || 'Other' }; }
+    if (!S.stocks[sym]) { const b = CSE_MAP.get(sym) || {}; if (d.name.trim() || b.name) S.stocks[sym] = { name: formatName(d.name) || b.name, sector: b.sector || 'Other' }; }
     S.watch.push({ sym, target: num(d.target), lo52: num(d.lo52), hi52: num(d.hi52), note: d.note.trim() }); save(`${short(sym)} added to watchlist`); render(true); },
   alert: (f) => { const d = Object.fromEntries(new FormData(f));
     let sym = d.kind === 'sector' ? d.sector : d.kind === 'portfolio' ? '' : normSym(d.sym);
@@ -1016,7 +1040,7 @@ $('#restore-file').addEventListener('change', (e) => {
       const d = JSON.parse(rd.result);
       if (!d || !Array.isArray(d.txns) || typeof d.settings !== 'object') throw new Error('bad');
       if (!confirm(`Restore this backup (${d.txns.length} transactions)? It replaces what's in Stockbook now.`)) return;
-      const base = blankState(); S = Object.assign(base, d, { settings: Object.assign(base.settings, d.settings) });
+      const base = blankState(); S = tidyNames(Object.assign(base, d, { settings: Object.assign(base.settings, d.settings) }));
       save('Backup restored'); location.hash = '#/overview'; render();
     } catch (err) { toast("That file isn't a Stockbook backup."); }
     e.target.value = '';
