@@ -14,6 +14,7 @@
 <link rel="icon" type="image/png" href="stockbook-icon.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="stylesheet" href="styles.css">
+<script>try{if(localStorage.getItem("stockbook.theme")==="dark")document.documentElement.dataset.theme="dark"}catch(e){}</script>
 </head>
 <body>
 <div class="layout">
@@ -21,6 +22,7 @@
     <div class="brand">
       <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#0F766E"/><path d="M7 19l5-5 4 3 6-7" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       Stockbook
+      <select id="user-switch" class="user-switch" data-change="user" aria-label="Current user"></select>
     </div>
     <div class="nav-links">
       <a href="#/overview" data-route="overview">Overview</a>

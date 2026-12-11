@@ -3,7 +3,7 @@
    under the key below. Use Settings > Download backup to keep a copy. */
 'use strict';
 
-const KEY = 'stockbook.v1';
+const BASE_KEY = 'stockbook.v1', USERS_KEY = 'stockbook.users', THEME_KEY = 'stockbook.theme';
 const SECTORS = ['Banks', 'Diversified', 'Telecom', 'Manufacturing', 'Consumer', 'Beverage & Food', 'Capital Goods',
   'Energy', 'Materials', 'Insurance', 'Finance', 'Hotels & Travel', 'Healthcare', 'Real Estate', 'Plantations', 'Utilities', 'Other'];
 const PALETTE = ['#0F766E', '#5EEAD4', '#1E3A8A', '#93C5FD', '#D97706', '#FCD34D', '#7C3AED', '#C4B5FD', '#BE185D', '#94A3B8'];
@@ -25,6 +25,25 @@ function blankState() {
   };
 }
 
+/* ---------- users: each user has their own portfolio on this device ---------- */
+// The first user ('main') keeps the original storage key, so data from before users existed stays where it was.
+function loadUsers() {
+  let u = null;
+  try { u = JSON.parse(localStorage.getItem(USERS_KEY) || 'null'); } catch (e) { /* ignore */ }
+  if (!u || !Array.isArray(u.list) || !u.list.length) u = { list: [{ id: 'main', name: 'My portfolio', created: todayISO() }], current: 'main' };
+  if (!u.list.some((x) => x.id === u.current)) u.current = u.list[0].id;
+  return u;
+}
+let USERS = loadUsers();
+function keyFor(id) { return id === 'main' ? BASE_KEY : BASE_KEY + '.u.' + id; }
+function KEY() { return keyFor(USERS.current); }
+function curUser() { return USERS.list.find((x) => x.id === USERS.current); }
+function saveUsers() { try { localStorage.setItem(USERS_KEY, JSON.stringify(USERS)); } catch (e) { /* ignore */ } }
+
+/* ---------- appearance ---------- */
+function getTheme() { try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'; } catch (e) { return 'light'; } }
+function applyTheme(t) { if (t === 'dark') document.documentElement.dataset.theme = 'dark'; else delete document.documentElement.dataset.theme; }
+
 let S = load();
 const U = { // screen state that is not saved
   hFilter: 'All', hSort: 'value', txType: 'BUY', txDraft: {}, txFilter: 'ALL', txSearch: '',
@@ -35,7 +54,7 @@ const U = { // screen state that is not saved
 function load() {
   const base = blankState();
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(KEY());
     if (raw) {
       const d = JSON.parse(raw);
       return Object.assign(base, d, { settings: Object.assign(base.settings, d.settings || {}) });
@@ -45,7 +64,7 @@ function load() {
 }
 function save(msg) {
   recordSnapshot();
-  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  try { localStorage.setItem(KEY(), JSON.stringify(S)); }
   catch (e) { toast('Could not save. Browser storage is blocked or full - download a backup now.'); return; }
   if (msg) toast(msg);
 }
@@ -163,8 +182,8 @@ function lineChart(points) {
   const dl = points.map((p, i) => `${x(i)},${y(p.deposits)}`).join(' ');
   const mid = points[Math.floor((points.length - 1) / 2)];
   return `<svg viewBox="0 0 800 220" preserveAspectRatio="none" role="img" aria-label="Portfolio value over time" style="width:100%;height:240px;display:block">
-    ${[10, 76, 143].map((yy) => `<line x1="0" y1="${yy}" x2="800" y2="${yy}" stroke="#EEF2F6" vector-effect="non-scaling-stroke"/>`).join('')}
-    <line x1="0" y1="210" x2="800" y2="210" stroke="#E2E8F0" vector-effect="non-scaling-stroke"/>
+    ${[10, 76, 143].map((yy) => `<line x1="0" y1="${yy}" x2="800" y2="${yy}" style="stroke:var(--grid)" vector-effect="non-scaling-stroke"/>`).join('')}
+    <line x1="0" y1="210" x2="800" y2="210" style="stroke:var(--border)" vector-effect="non-scaling-stroke"/>
     <polygon points="${pl} 800,210 0,210" fill="#0F766E" fill-opacity=".08"/>
     <polyline points="${dl}" fill="none" stroke="#94A3B8" stroke-width="2" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
     <polyline points="${pl}" fill="none" stroke="#0F766E" stroke-width="2.5" vector-effect="non-scaling-stroke"/>
@@ -174,12 +193,12 @@ function lineChart(points) {
 }
 function donut(segs, centre, sub) {
   let off = 0;
-  const circles = segs.map((s) => { const c = `<circle cx="75" cy="75" r="58" pathLength="100" stroke="${s.color}" stroke-dasharray="${s.pct.toFixed(2)} ${(100 - s.pct).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}"/>`; off += s.pct; return c; }).join('');
+  const circles = segs.map((s) => { const c = `<circle cx="75" cy="75" r="58" pathLength="100" style="stroke:${s.color}" stroke-dasharray="${s.pct.toFixed(2)} ${(100 - s.pct).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}"/>`; off += s.pct; return c; }).join('');
   return `<svg width="150" height="150" viewBox="0 0 150 150" role="img" aria-label="Allocation chart" style="flex-shrink:0">
-    <circle cx="75" cy="75" r="58" fill="none" stroke="#F1F5F9" stroke-width="22"/>
+    <circle cx="75" cy="75" r="58" fill="none" style="stroke:var(--track)" stroke-width="22"/>
     <g transform="rotate(-90 75 75)" fill="none" stroke-width="22">${circles}</g>
-    <text x="75" y="73" text-anchor="middle" font-family="Space Grotesk,Segoe UI,sans-serif" font-size="20" font-weight="700" fill="#0F172A">${esc(centre)}</text>
-    <text x="75" y="91" text-anchor="middle" font-size="11" fill="#475569">${esc(sub)}</text></svg>`;
+    <text x="75" y="73" text-anchor="middle" font-family="Space Grotesk,Segoe UI,sans-serif" font-size="20" font-weight="700" style="fill:var(--ink)">${esc(centre)}</text>
+    <text x="75" y="91" text-anchor="middle" font-size="11" style="fill:var(--muted)">${esc(sub)}</text></svg>`;
 }
 
 /* ---------- pages ---------- */
@@ -224,7 +243,7 @@ function pageOverview() {
   // sectors
   const secs = Object.entries(c.sectors).sort((a, b) => b[1] - a[1]);
   const segs = secs.map(([k, v], i) => ({ label: k, pct: c.total ? v / c.total * 100 : 0, color: PALETTE[i % (PALETTE.length - 1)] }));
-  if (c.cash > 0 && c.total) segs.push({ label: 'Cash', pct: c.cash / c.total * 100, color: '#CBD5E1' });
+  if (c.cash > 0 && c.total) segs.push({ label: 'Cash', pct: c.cash / c.total * 100, color: 'var(--cash-seg)' });
   const over = segs.filter((s) => s.label !== 'Cash' && s.pct > S.settings.sectorLimit);
   const top = c.holdings.slice().sort((a, b) => b.value - a.value).slice(0, 5);
   const recent = S.txns.slice().sort((a, b) => b.date.localeCompare(a.date) || b.created - a.created).slice(0, 5);
@@ -518,7 +537,7 @@ function pageWatchlist() {
       <td>${r.w.target ? fmt(r.w.target, 2) : '—'}</td>
       <td>${r.inZone ? '<span class="badge b-buy">In buy zone</span>' : r.dist != null ? `<span class="muted">${fmt(r.dist, 1)}% away</span>` : '—'}</td>
       <td class="l">${r.p != null || r.t != null ? `<div class="range">${r.t != null ? `<div class="t" style="left:${r.t}%"></div>` : ''}${r.p != null ? `<div class="p" style="left:${r.p}%"></div>` : ''}</div><div class="num" style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:6px"><span>${fmt(r.w.lo52, 2)}</span><span>${fmt(r.w.hi52, 2)}</span></div>` : '<span class="muted">Add 52-wk low/high</span>'}</td>
-      <td class="l" style="color:#334155">${esc(r.w.note || '')}</td>
+      <td class="l" style="color:var(--note-ink)">${esc(r.w.note || '')}</td>
       <td><button class="icon-btn" data-action="del-watch" data-sym="${esc(r.w.sym)}" aria-label="Remove ${esc(r.w.sym)} from watchlist">${xIcon}</button></td></tr>`).join('') || '<tr><td colspan="8" class="empty">Your watchlist is empty. Add a stock above.</td></tr>'}
     </tbody></table></div>
     <div class="legend" style="margin-top:10px"><span><i style="width:10px;height:10px;border-radius:50%;background:var(--ink)"></i>Last price</span><span><i style="width:2px;height:12px;background:#D97706"></i>Your target</span></div>
@@ -587,8 +606,8 @@ function pageReports() {
         <button class="btn sm" data-action="report" data-v="${r[0]}">CSV</button></div>`).join('')}
       <div class="list-row"><div class="grow"><div class="sym">This tax-year summary</div><div class="sub-line">Everything on this page</div></div><button class="btn sm" data-action="print">Print / PDF</button></div>
     </section>
-    <aside class="card grow1 stack" style="background:var(--warn-bg);border-color:var(--warn-bd);color:#7C2D12;font-size:13px;gap:10px" aria-labelledby="tn-h">
-      <h2 id="tn-h" style="color:#7C2D12">Before you file</h2>
+    <aside class="card grow1 stack" style="background:var(--warn-bg);border-color:var(--warn-bd);color:var(--warn-ink2);font-size:13px;gap:10px" aria-labelledby="tn-h">
+      <h2 id="tn-h" style="color:var(--warn-ink2)">Before you file</h2>
       <p style="margin:0">Sri Lanka's year of assessment runs from 1 April to 31 March.</p>
       <p style="margin:0">Match the dividend totals against the WHT certificates from each company or your broker.</p>
       <p style="margin:0">Whether gains on CSE-listed shares are taxable depends on the current Inland Revenue rules. Confirm with a tax adviser before you file.</p>
@@ -598,12 +617,38 @@ function pageReports() {
 }
 
 function pageSettings() {
-  const st = S.settings;
-  const last = (() => { try { return localStorage.getItem(KEY + '.lastBackup'); } catch (e) { return null; } })();
+  const st = S.settings, theme = getTheme(), me = curUser();
+  const last = (() => { try { return localStorage.getItem(KEY() + '.lastBackup'); } catch (e) { return null; } })();
+  const userRows = USERS.list.map((u) => {
+    const cur = u.id === USERS.current;
+    return `<div class="list-row" style="flex-wrap:wrap">
+      <span class="avatar" aria-hidden="true">${esc(initials(u.name))}</span>
+      <div class="grow" style="flex:1 1 180px"><div class="sym">${esc(u.name)}${cur ? ' <span class="badge b-buy">Using now</span>' : ''}</div><div class="sub-line">Created ${u.created ? dLabel(u.created) : '-'}</div></div>
+      <div class="row" style="gap:8px">${cur ? '' : `<button class="btn sm primary" data-action="switch-user" data-id="${esc(u.id)}">Switch to</button>`}
+        <button class="btn sm" data-action="rename-user" data-id="${esc(u.id)}">Rename</button>
+        ${cur || USERS.list.length < 2 ? '' : `<button class="btn sm danger" data-action="del-user" data-id="${esc(u.id)}">Delete</button>`}</div></div>`;
+  }).join('');
   return `<div class="wrap">
-  ${head('Defaults, backups and your data', 'Settings &amp; backup')}
+  ${head('Defaults, users, appearance and backups', 'Settings &amp; backup')}
+  <section class="card stack" style="max-width:760px" aria-labelledby="ap-h">
+    <h2 id="ap-h">Appearance</h2>
+    <div class="seg" role="group" aria-label="Appearance" style="align-self:flex-start">
+      <button data-action="theme" data-v="light" aria-pressed="${theme === 'light'}">☀ Light</button>
+      <button data-action="theme" data-v="dark" aria-pressed="${theme === 'dark'}">☾ Dark</button>
+    </div>
+    <div class="muted" style="font-size:13px">Applies on this device, for every user. Gains stay green and losses red in both.</div>
+  </section>
+  <section class="card stack" style="max-width:760px" aria-labelledby="us-h">
+    <h2 id="us-h">Users</h2>
+    <div class="muted" style="font-size:13px">Each user has a completely separate portfolio, watchlist, alerts and backups on this device. Switch users here or from the menu at the top. There is no password: anyone using this device can open any user.</div>
+    <div>${userRows}</div>
+    <form data-submit="newuser" class="row" style="gap:8px;align-items:flex-end" aria-label="Create a user">
+      <label class="field" style="flex:1 1 220px">Create a new user<input name="name" maxlength="40" placeholder="e.g. Amma, Joint account" required></label>
+      <button class="btn primary" type="submit">Create user</button>
+    </form>
+  </section>
   <form class="card stack" data-submit="settings" style="max-width:760px" aria-labelledby="def-h">
-    <h2 id="def-h">Defaults</h2>
+    <h2 id="def-h">Defaults <span class="muted" style="font-size:13px;font-weight:500">· ${esc(me.name)}</span></h2>
     <div class="form-grid">
       <label class="field">Trading fees (% of trade)<input name="feeRate" type="number" min="0" step="0.01" value="${st.feeRate}"><small>Brokerage plus CSE, SEC and CDS levies. Use your broker's rate.</small></label>
       <label class="field">Dividend withholding tax (%)<input name="wht" type="number" min="0" step="0.1" value="${st.wht}"><small>Check the current rate with your broker.</small></label>
@@ -612,17 +657,18 @@ function pageSettings() {
     <div><button class="btn primary" type="submit">Save defaults</button></div>
   </form>
   <section class="card stack" style="max-width:760px" aria-labelledby="bk-h">
-    <h2 id="bk-h">Backup</h2>
-    <div class="muted" style="font-size:13px">Your data is stored only in this browser on this device (your laptop and phone each keep their own copy). If you clear your browsing data or change browsers, it's gone, so download a backup regularly and keep it somewhere safe (e.g. a USB drive or cloud folder).</div>
+    <h2 id="bk-h">Backup <span class="muted" style="font-size:13px;font-weight:500">· ${esc(me.name)}</span></h2>
+    <div class="muted" style="font-size:13px">Your data is stored only in this browser on this device (your laptop and phone each keep their own copy). If you clear your browsing data or change browsers, it's gone, so download a backup regularly and keep it somewhere safe (e.g. a USB drive or cloud folder). Each user is backed up separately: a backup holds only the user you are using now, and restoring replaces only that user.</div>
     <div class="muted" style="font-size:13px">Last backup: <b>${last ? dLabel(last) : 'never'}</b></div>
     <div class="row" style="gap:8px"><button class="btn primary" data-action="backup">Download backup</button><button class="btn" data-action="restore">Restore from backup</button></div>
   </section>
   <section class="card stack" style="max-width:760px" aria-labelledby="dz-h">
-    <h2 id="dz-h">Your data</h2>
+    <h2 id="dz-h">Data for ${esc(me.name)}</h2>
     <div class="muted" style="font-size:13px">${S.txns.length} transactions · ${Object.keys(S.stocks).length} stocks · ${S.watch.length} on watchlist · ${S.alerts.length} alerts${S.sample ? ' · <b>currently sample data</b>' : ''}</div>
-    <div class="row" style="gap:8px"><button class="btn" data-action="load-sample">Load sample data</button><button class="btn danger" data-action="wipe">Delete all data</button></div>
+    <div class="row" style="gap:8px"><button class="btn" data-action="load-sample">Load sample data</button><button class="btn danger" data-action="wipe">Delete this user's data</button></div>
   </section></div>`;
 }
+function initials(n) { const p = String(n || '?').trim().split(/\s+/); return ((p[0] || '?')[0] + (p.length > 1 ? p[p.length - 1][0] : '')).toUpperCase(); }
 
 /* ---------- sample data ---------- */
 function sampleState() {
@@ -679,7 +725,25 @@ function render(keepScroll) {
   const sortSel = document.querySelector('[data-change="hsort"]'); if (sortSel) sortSel.value = U.hSort;
   if (r === 'transactions') updateTxSummary(false);
   $('#nav-status').textContent = S.sample ? 'Showing sample data' : 'Prices you enter';
+  const us = $('#user-switch');
+  if (us) us.innerHTML = USERS.list.map((u) => `<option value="${esc(u.id)}"${u.id === USERS.current ? ' selected' : ''}>${esc(u.name)}</option>`).join('') + '<option value="__new">+ New user…</option>';
   if (keepScroll) window.scrollTo(0, y);
+}
+function switchUser(id, msg) {
+  if (!USERS.list.some((u) => u.id === id)) return;
+  USERS.current = id; saveUsers(); S = load();
+  Object.assign(U, { hFilter: 'All', txType: 'BUY', txDraft: {}, txFilter: 'ALL', txSearch: '', divYear: null, yoa: null, pasteOpen: false });
+  if (S.txns.length && !S.snapshots.some((s) => s.date === todayISO())) save();
+  toast(msg || `Switched to ${curUser().name}`);
+  if (route() !== 'settings') location.hash = '#/overview';
+  render(); window.scrollTo(0, 0);
+}
+function cleanName(v) { return String(v || '').replace(/\s+/g, ' ').trim().slice(0, 40); }
+function createUser(name) {
+  name = cleanName(name); if (!name) { toast('Type a name for the new user.'); return false; }
+  if (USERS.list.some((u) => u.name.toLowerCase() === name.toLowerCase())) { toast(`There is already a user called ${name}.`); return false; }
+  const u = { id: uid(), name, created: todayISO() }; USERS.list.push(u); saveUsers();
+  switchUser(u.id, `User ${name} created. You're now using their (empty) portfolio.`); return true;
 }
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
 
@@ -724,17 +788,31 @@ const ACTIONS = {
   report: (el) => exportReport(el.dataset.v),
   'export-holdings': () => exportReport('holdings'),
   'export-ledger': () => exportReport('ledger-all'),
-  backup: () => { download(`stockbook-backup-${todayISO()}.json`, JSON.stringify(S, null, 2), 'application/json');
-    try { localStorage.setItem(KEY + '.lastBackup', todayISO()); } catch (e) { /* ignore */ } toast('Backup downloaded. Keep it somewhere safe.'); render(true); },
+  backup: () => { download(`stockbook-backup-${curUser().name.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "user"}-${todayISO()}.json`, JSON.stringify(S, null, 2), 'application/json');
+    try { localStorage.setItem(KEY() + '.lastBackup', todayISO()); } catch (e) { /* ignore */ } toast('Backup downloaded. Keep it somewhere safe.'); render(true); },
   restore: () => $('#restore-file').click(),
   'load-sample': () => { if (S.txns.length && !confirm('Replace everything in Stockbook with sample data? Download a backup first if you want to keep your data.')) return;
     S = sampleState(); save('Sample data loaded'); location.hash = '#/overview'; render(); },
-  wipe: () => { if (!confirm('Delete ALL your Stockbook data from this browser? This cannot be undone unless you have a backup.')) return;
+  theme: (el) => { const t = el.dataset.v === 'dark' ? 'dark' : 'light'; try { localStorage.setItem(THEME_KEY, t); } catch (e) { /* ignore */ }
+    applyTheme(t); render(true); toast(t === 'dark' ? 'Dark appearance on' : 'Light appearance on'); },
+  'switch-user': (el) => switchUser(el.dataset.id),
+  'rename-user': (el) => { const u = USERS.list.find((x) => x.id === el.dataset.id); if (!u) return;
+    const n = cleanName(prompt('New name for this user:', u.name)); if (!n || n === u.name) return;
+    if (USERS.list.some((x) => x !== u && x.name.toLowerCase() === n.toLowerCase())) return toast(`There is already a user called ${n}.`);
+    u.name = n; saveUsers(); render(true); toast('User renamed'); },
+  'del-user': (el) => { const u = USERS.list.find((x) => x.id === el.dataset.id); if (!u || u.id === USERS.current) return;
+    if (!confirm(`Delete the user "${u.name}" and ALL of their portfolio data from this device? This cannot be undone unless you have a backup of that user.`)) return;
+    try { localStorage.removeItem(keyFor(u.id)); localStorage.removeItem(keyFor(u.id) + '.lastBackup'); } catch (e) { /* ignore */ }
+    USERS.list = USERS.list.filter((x) => x.id !== u.id); saveUsers(); render(true); toast(`User ${u.name} deleted`); },
+  wipe: () => { if (!confirm(`Delete ALL of ${curUser().name}'s Stockbook data from this browser? Other users are not affected. This cannot be undone unless you have a backup.`)) return;
     S = blankState(); save('All data deleted'); location.hash = '#/overview'; render(); }
 };
 document.addEventListener('click', (e) => { const el = e.target.closest('[data-action]'); if (el && ACTIONS[el.dataset.action]) { if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault(); ACTIONS[el.dataset.action](el, e); } });
 
 const CHANGES = {
+  user: (el) => { if (el.value === '__new') { const n = prompt('Name for the new user (e.g. Amma, Joint account):');
+      if (!n || !createUser(n)) el.value = USERS.current; return; }
+    if (el.value !== USERS.current) switchUser(el.value); },
   hsort: (el) => { U.hSort = el.value; render(true); },
   price: (el) => { setPrice(el.dataset.sym, num(el.value)); save(`Price saved for ${short(el.dataset.sym)}`); render(true); },
   txfilter: (el) => { U.txFilter = el.value; render(true); },
@@ -781,6 +859,7 @@ const SUBMITS = {
     let sym = d.kind === 'sector' ? d.sector : d.kind === 'portfolio' ? '' : normSym(d.sym);
     if (!sym && d.kind !== 'portfolio') return toast('Choose a stock for this alert.');
     S.alerts.unshift({ id: uid(), kind: d.kind, sym, value: num(d.value), on: true }); save('Alert created'); render(true); },
+  newuser: (f) => { createUser(f.elements.name.value); },
   settings: (f) => { const d = Object.fromEntries(new FormData(f));
     S.settings = { feeRate: num(d.feeRate), wht: num(d.wht), sectorLimit: num(d.sectorLimit) }; save('Defaults saved'); render(true); }
 };
@@ -830,6 +909,7 @@ function exportReport(kind) {
   download(all ? `stockbook-transactions-${todayISO()}.csv` : `stockbook-ledger-${tag}.csv`, csv(rows), 'text/csv');
 }
 
+applyTheme(getTheme());
 if (S.txns.length && !S.snapshots.some((s) => s.date === todayISO())) save();
 render();
 

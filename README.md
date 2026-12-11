@@ -45,7 +45,12 @@ GitHub Pages republishes within a minute or two. The phone picks up the new vers
 3. **Holdings**: type today's last traded price for each stock (from the CSE website or your broker app). Or use **Paste prices**, one line per stock, like `JKH 21.40` or `JKH 21.40 21.10` (last price, then previous close).
 4. Record **Sells** and **Dividends** as they happen. Fees and withholding tax fill in automatically; overwrite them with the exact figures on your contract notes and WHT certificates.
 
-Want to look around first? On the welcome screen, click **Try it with sample data**. When you're ready for your real data, go to **Settings & backup › Delete all data**.
+Want to look around first? On the welcome screen, click **Try it with sample data**. When you're ready for your real data, go to **Settings & backup › Delete this user's data**.
+
+## Users and appearance
+- **Users:** in **Settings & backup › Users**, type a name and click **Create user** (or pick **+ New user…** from the menu at the top). Each user has their own separate portfolio, watchlist, alerts and defaults on this device. Switch users from the menu at the top. Your existing data becomes the first user, "My portfolio" (you can rename it). There is no password, so anyone using the device can open any user.
+- **Backups are per user:** a backup holds only the user you're using, and restoring replaces only that user. Back up each user separately.
+- **Appearance:** **Settings & backup › Appearance › Light / Dark**. It applies to every user on that device. Gains stay the same green in both.
 
 ## Back up your data (important)
 Your data lives only in this browser. Clearing browsing data, resetting the browser or switching computers will lose it.
