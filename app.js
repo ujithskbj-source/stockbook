@@ -460,17 +460,18 @@ function pageTransactions() {
   return `<div class="wrap">
   ${head('Record buys, sells, dividends and cash from your contract notes', 'Transactions')}
   <div class="row">
-    <form class="card stack grow2" style="flex:3 1 480px;gap:18px" data-submit="tx" id="tx-form" autocomplete="off">
+    <form class="card stack grow2${U.editId ? ' editing' : ''}" style="flex:3 1 480px;gap:18px" data-submit="tx" id="tx-form" autocomplete="off">
+      ${U.editId ? `<div class="edit-bar"><span>${pencilIcon} <b>Editing</b> a ${TYPES[T].toLowerCase()} from ${dLabel(d.date)}. Change what you need, then <b>Save changes</b>.</span><button type="button" class="btn sm" data-action="cancel-edit">Cancel edit</button></div>` : ''}
       <div class="seg type-seg" role="group" aria-label="Transaction type" style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr))">${Object.keys(TYPES).map((k) => `<button type="button" data-action="txtype" data-v="${k}" aria-pressed="${T === k}">${TYPES[k]}</button>`).join('')}</div>
       <div class="form-grid">
         ${isCash ? '' : symField('Stock symbol', T === 'SELL' ? 'sell' : 'tx', d.sym, T === 'SELL' ? 'Start typing a stock you hold' : 'Type a symbol or company, e.g. JKH or Keells', 'required data-input="txcalc"')}
         <label class="field">Date<input name="date" type="date" required value="${esc(d.date || todayISO())}" max="${todayISO()}"></label>
         ${isTrade ? `<label class="field">Quantity (shares)<input name="qty" type="number" min="1" step="1" required value="${esc(d.qty || '')}" data-input="txcalc"></label>
         <label class="field">Price per share (LKR)<input name="price" type="number" min="0" step="0.01" required value="${esc(d.price || '')}" data-input="txcalc"></label>
-        <label class="field">Fees (LKR)<input name="fee" type="number" min="0" step="0.01" value="${esc(d.fee || '')}" data-input="txfee"><small>Filled in at ${fmt(S.settings.feeRate, 2)}% — overwrite with the figure on your contract note.</small></label>` : ''}
+        <label class="field">Fees (LKR)<input name="fee" type="number" min="0" step="0.01" value="${esc(d.fee || '')}" data-input="txfee"${U.editId ? ' data-touched="1"' : ''}><small>Filled in at ${fmt(S.settings.feeRate, 2)}% — overwrite with the figure on your contract note.</small></label>` : ''}
         ${T === 'DIV' ? `<label class="field">Shares held on XD date<input name="qty" type="number" min="1" step="1" required value="${esc(d.qty || '')}" data-input="txcalc"></label>
         <label class="field">Dividend per share (LKR)<input name="price" type="number" min="0" step="0.0001" required value="${esc(d.price || '')}" data-input="txcalc"></label>
-        <label class="field">Withholding tax (LKR)<input name="wht" type="number" min="0" step="0.01" value="${esc(d.wht || '')}" data-input="txfee"><small>Filled in at ${fmt(S.settings.wht, 1)}% — use the amount on your WHT certificate.</small></label>` : ''}
+        <label class="field">Withholding tax (LKR)<input name="wht" type="number" min="0" step="0.01" value="${esc(d.wht || '')}" data-input="txfee"${U.editId ? ' data-touched="1"' : ''}><small>Filled in at ${fmt(S.settings.wht, 1)}% — use the amount on your WHT certificate.</small></label>` : ''}
         ${isCash ? `<label class="field">Amount (LKR)<input name="amount" type="number" min="0" step="0.01" required value="${esc(d.amount || '')}" data-input="txcalc"></label>` : ''}
       </div>
       <div class="form-grid ${T === 'BUY' ? '' : 'hidden'}" id="new-stock">
@@ -478,7 +479,7 @@ function pageTransactions() {
         <label class="field">Sector<input name="sector" list="sector-list" value="${esc(d.sector || '')}" placeholder="e.g. Banks"><datalist id="sector-list">${SECTORS.map((s) => `<option value="${esc(s)}">`).join('')}</datalist><small>Only needed the first time you buy a stock.</small></label>
       </div>
       <label class="field">Notes<textarea name="note" rows="2" placeholder="Optional">${esc(d.note || '')}</textarea></label>
-      <div class="row" style="justify-content:flex-end;gap:8px"><button type="reset" class="btn" data-action="txreset">Clear</button><button type="submit" class="btn primary">Save ${TYPES[T].toLowerCase()}</button></div>
+      <div class="row" style="justify-content:flex-end;gap:8px">${U.editId ? '<button type="button" class="btn" data-action="cancel-edit">Cancel</button>' : '<button type="reset" class="btn" data-action="txreset">Clear</button>'}<button type="submit" class="btn primary">${U.editId ? 'Save changes' : 'Save ' + TYPES[T].toLowerCase()}</button></div>
     </form>
     <aside class="summary num grow1" aria-label="Summary" id="tx-summary" style="flex:2 1 300px"></aside>
   </div>
@@ -488,13 +489,32 @@ function pageTransactions() {
         <input type="search" placeholder="Search symbol or note" aria-label="Search transactions" value="${esc(U.txSearch)}" data-change="txsearch" style="height:36px;width:200px">
         <select data-change="txfilter" aria-label="Filter by type" style="height:36px"><option value="ALL">All types</option>${Object.keys(TYPES).map((k) => `<option value="${k}" ${U.txFilter === k ? 'selected' : ''}>${TYPES[k]}</option>`).join('')}</select>
         <button class="btn sm" data-action="export-ledger">Export CSV</button></div></div>
-    <div class="table-box"><table style="min-width:760px"><thead><tr><th class="l">Date</th><th class="l">Type</th><th class="l">Stock</th><th>Qty</th><th>Price</th><th>Fees / WHT</th><th>Net amount</th><th class="l">Note</th><th><span class="sr">Delete</span></th></tr></thead><tbody>
-    ${list.map((t) => `<tr><td class="l muted">${dLabel(t.date)}</td><td class="l"><b>${TYPES[t.type]}</b></td><td class="l">${t.sym ? symCell(t.sym) : '—'}</td>
+    <div class="table-box"><table style="min-width:760px"><thead><tr><th class="l">Date</th><th class="l">Type</th><th class="l">Stock</th><th>Qty</th><th>Price</th><th>Fees / WHT</th><th>Net amount</th><th class="l">Note</th><th class="no-print act">Actions</th></tr></thead><tbody>
+    ${list.map((t) => `<tr class="${t.id === U.editId ? 'row-editing' : ''}${t.locked ? ' row-locked' : ''}"><td class="l muted">${dLabel(t.date)}</td><td class="l"><b>${TYPES[t.type]}</b></td><td class="l">${t.sym ? symCell(t.sym) : '—'}</td>
       <td>${t.qty ? fmt(t.qty) : '—'}</td><td>${t.price ? fmt(t.price, 2) : '—'}</td><td>${t.fee ? fmt(t.fee, 2) : t.wht ? fmt(t.wht, 2) : '—'}</td>
       <td class="${cls(txAmount(t))}" style="font-weight:600">${sg(txAmount(t), 2)}</td><td class="l muted" style="max-width:200px">${esc(t.note || '')}</td>
-      <td><button class="icon-btn no-print" data-action="del-tx" data-id="${t.id}" aria-label="Delete this ${TYPES[t.type].toLowerCase()}">${xIcon}</button></td></tr>`).join('') || '<tr><td colspan="9" class="empty">No transactions yet.</td></tr>'}
+      <td class="no-print act">${txActions(t)}</td></tr>`).join('') || '<tr><td colspan="9" class="empty">No transactions yet.</td></tr>'}
     </tbody></table></div>
   </section></div>`;
+}
+const pencilIcon = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M9.5 2.5l2 2L5 11H3V9z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+const lockIcon = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2.5" y="6" width="9" height="6.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 6V4.5a2.5 2.5 0 015 0V6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
+function txActions(t) {
+  const what = `${TYPES[t.type].toLowerCase()}${t.sym ? ' of ' + short(t.sym) : ''} on ${dLabel(t.date)}`;
+  if (t.locked) return `<span class="lock-tag" title="Locked${t.lockedAt ? ' on ' + dLabel(t.lockedAt) : ''}: can't be edited or deleted">${lockIcon} Locked</span>`;
+  return `<div class="tx-actions">
+    <button class="icon-btn act-edit" data-action="edit-tx" data-id="${t.id}" aria-label="Edit this ${what}" title="Edit">${pencilIcon}</button>
+    <button class="icon-btn act-lock" data-action="lock-tx" data-id="${t.id}" aria-label="Lock this ${what}" title="Lock (permanent)">${lockIcon}</button>
+    <button class="icon-btn" data-action="del-tx" data-id="${t.id}" aria-label="Delete this ${what}" title="Delete">${xIcon}</button></div>`;
+}
+// Replays transactions in date order; returns the first sale that sells more shares than were held then, or null.
+function oversold(txns) {
+  const q = {};
+  for (const t of txns.slice().sort((a, b) => a.date.localeCompare(b.date) || a.created - b.created)) {
+    if (t.type === 'BUY') q[t.sym] = (q[t.sym] || 0) + t.qty;
+    else if (t.type === 'SELL') { q[t.sym] = (q[t.sym] || 0) - t.qty; if (q[t.sym] < -1e-9) return t; }
+  }
+  return null;
 }
 const xIcon = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
 
@@ -504,7 +524,8 @@ function readTxForm() {
 }
 function updateTxSummary(autoFee) {
   const box = $('#tx-summary'); if (!box) return;
-  const f = readTxForm(), T = U.txType, c = compute();
+  const f = readTxForm(), T = U.txType;
+  const c = (() => { if (!U.editId) return compute(); const keep = S.txns; S.txns = keep.filter((x) => x.id !== U.editId); const r = compute(); S.txns = keep; return r; })(); // leave out the one being edited
   const sym = f.sym ? normSym(f.sym) : '';
   const q = num(f.qty), p = num(f.price), gross = q * p;
   const form = $('#tx-form');
@@ -825,7 +846,7 @@ function render(keepScroll) {
 function switchUser(id, msg) {
   if (!USERS.list.some((u) => u.id === id)) return;
   USERS.current = id; saveUsers(); S = load();
-  Object.assign(U, { hFilter: 'All', txType: 'BUY', txDraft: {}, txFilter: 'ALL', txSearch: '', divYear: null, yoa: null, pasteOpen: false });
+  Object.assign(U, { hFilter: 'All', txType: 'BUY', txDraft: {}, editId: null, txFilter: 'ALL', txSearch: '', divYear: null, yoa: null, pasteOpen: false });
   if (S.txns.length && !S.snapshots.some((s) => s.date === todayISO())) save();
   toast(msg || `Switched to ${curUser().name}`);
   if (route() !== 'settings') location.hash = '#/overview';
@@ -868,8 +889,23 @@ const ACTIONS = {
     U.pasteOpen = false; save(`Updated ${ok} price${ok === 1 ? '' : 's'}${bad.length ? `. Skipped ${bad.length} line(s) I couldn't read.` : ''}`); render(true);
   },
   'del-tx': (el) => { const t = S.txns.find((x) => x.id === el.dataset.id); if (!t) return;
+    if (t.locked) return toast('This transaction is locked, so it can’t be deleted.');
+    const rest = S.txns.filter((x) => x.id !== t.id), before = oversold(S.txns); let bad = oversold(rest);
+    if (bad && before && bad.id === before.id) bad = null;
+    if (bad) return toast(`Can't delete: your sale of ${fmt(bad.qty)} ${short(bad.sym)} on ${dLabel(bad.date)} would then be more shares than you held. Delete or edit that sale first.`);
     if (!confirm(`Delete this ${TYPES[t.type].toLowerCase()}${t.sym ? ' of ' + t.sym : ''} on ${dLabel(t.date)}? This can't be undone.`)) return;
-    S.txns = S.txns.filter((x) => x.id !== t.id); save('Transaction deleted'); render(true); },
+    if (U.editId === t.id) { U.editId = null; U.txDraft = {}; }
+    S.txns = rest; save('Transaction deleted'); render(true); },
+  'edit-tx': (el) => { const t = S.txns.find((x) => x.id === el.dataset.id); if (!t) return;
+    if (t.locked) return toast('This transaction is locked, so it can’t be edited.');
+    U.editId = t.id; U.txType = t.type;
+    U.txDraft = { sym: t.sym, date: t.date, qty: t.qty || '', price: t.price || '', fee: t.type === 'BUY' || t.type === 'SELL' ? t.fee : '', wht: t.type === 'DIV' ? t.wht : '', amount: t.amount || '', note: t.note || '' };
+    render(true); const f = $('#tx-form'); if (f) { f.scrollIntoView({ behavior: 'smooth', block: 'start' }); } },
+  'cancel-edit': () => { U.editId = null; U.txDraft = {}; render(true); toast('Edit cancelled. Nothing was changed.'); },
+  'lock-tx': (el) => { const t = S.txns.find((x) => x.id === el.dataset.id); if (!t || t.locked) return;
+    if (!confirm(`Lock this ${TYPES[t.type].toLowerCase()}${t.sym ? ' of ' + t.sym : ''} on ${dLabel(t.date)}?\n\nOnce locked it can never be edited or deleted, and it can't be unlocked. Check the figures first.`)) return;
+    t.locked = true; t.lockedAt = todayISO(); if (U.editId === t.id) { U.editId = null; U.txDraft = {}; }
+    save('Transaction locked'); render(true); },
   'del-watch': (el) => { S.watch = S.watch.filter((w) => w.sym !== el.dataset.sym); save('Removed from watchlist'); render(true); },
   'toggle-alert': (el) => { const a = S.alerts.find((x) => x.id === el.dataset.id); if (a) { a.on = !a.on; save(); render(true); } },
   'del-alert': (el) => { S.alerts = S.alerts.filter((x) => x.id !== el.dataset.id); save('Alert deleted'); render(true); },
@@ -928,8 +964,12 @@ document.addEventListener('input', (e) => { const el = e.target.closest('[data-i
 const SUBMITS = {
   tx: (f) => {
     const d = {}; new FormData(f).forEach((v, k) => { d[k] = v; });
-    const T = U.txType, c = compute();
-    const t = { id: uid(), type: T, date: d.date, sym: '', qty: 0, price: 0, fee: 0, wht: 0, amount: 0, note: (d.note || '').trim(), created: Date.now() };
+    const T = U.txType, orig = U.editId ? S.txns.find((x) => x.id === U.editId) : null;
+    if (U.editId && !orig) { U.editId = null; return toast('That transaction no longer exists.'); }
+    if (orig && orig.locked) { U.editId = null; render(true); return toast('This transaction is locked, so it can’t be changed.'); }
+    const others = orig ? S.txns.filter((x) => x.id !== orig.id) : S.txns;
+    const c = (() => { const keep = S.txns; S.txns = others; const r = compute(); S.txns = keep; return r; })(); // positions/cash without the one being edited
+    const t = { id: orig ? orig.id : uid(), type: T, date: d.date, sym: '', qty: 0, price: 0, fee: 0, wht: 0, amount: 0, note: (d.note || '').trim(), created: orig ? orig.created : Date.now() };
     if (T === 'DEP' || T === 'WDL') {
       t.amount = num(d.amount); if (t.amount <= 0) return toast('Enter an amount above zero.');
       if (T === 'WDL' && t.amount > c.cash + 0.005 && !confirm('This is more than your recorded cash. Save anyway?')) return;
@@ -939,11 +979,16 @@ const SUBMITS = {
       if (T === 'BUY' || T === 'SELL') t.fee = d.fee === '' ? Math.round(t.qty * t.price * S.settings.feeRate) / 100 : num(d.fee);
       if (T === 'DIV') t.wht = d.wht === '' ? Math.round(t.qty * t.price * S.settings.wht) / 100 : num(d.wht);
       if (T === 'SELL') { const held = (c.pos[t.sym] || {}).qty || 0; if (t.qty > held) return toast(`You only hold ${fmt(held)} shares of ${t.sym}.`); }
-      if (T === 'BUY' && (!S.stocks[t.sym] || !S.stocks[t.sym].name)) { const b = CSE_MAP.get(t.sym) || {}; S.stocks[t.sym] = { name: (d.name || '').trim() || b.name || '', sector: (d.sector || '').trim() || b.sector || 'Other' }; }
     }
+    const next = others.concat([t]), before = oversold(S.txns); let bad = oversold(next);
+    if (bad && before && bad.id === before.id && bad.id !== t.id) bad = null; // problem was already there; don't block unrelated changes
+    if (bad) return toast(bad.id === t.id ? `On ${dLabel(t.date)} you held fewer than ${fmt(t.qty)} shares of ${short(t.sym)}. Check the date and quantity.`
+      : `This would make your sale of ${fmt(bad.qty)} ${short(bad.sym)} on ${dLabel(bad.date)} more shares than you held. Edit that sale first.`);
+    if (!orig && S.sample && !confirm('You are adding to sample data. Keep going? (Choose Cancel to start fresh: Settings > Delete this user\'s data.)')) return;
+    if (T === 'BUY' && (!S.stocks[t.sym] || !S.stocks[t.sym].name)) { const b = CSE_MAP.get(t.sym) || {}; S.stocks[t.sym] = { name: (d.name || '').trim() || b.name || '', sector: (d.sector || '').trim() || b.sector || 'Other' }; }
+    if (orig) { S.txns = S.txns.map((x) => (x.id === orig.id ? t : x)); U.editId = null; U.txDraft = {}; save(`${TYPES[T]} updated`); render(true); return; }
     S.txns.push(t);
     if (U.txDraft._fromUp) S.upcoming = S.upcoming.filter((u) => u.id !== U.txDraft._fromUp);
-    if (S.sample && !confirm('You are adding to sample data. Keep going? (Choose Cancel to start fresh: Settings > Delete all data.)')) { S.txns.pop(); return; }
     U.txDraft = { date: d.date };
     save(`${TYPES[T]} saved`); render(true);
   },

@@ -1,5 +1,5 @@
 /* Stockbook offline support. Change VERSION whenever app files change so phones pick up the update. */
-const VERSION = 'stockbook-v4';
+const VERSION = 'stockbook-v5';
 const FILES = ['./', './index.html', './app.js', './cse-companies.js', './styles.css', './manifest.webmanifest', './stockbook-icon.png',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png'];
 

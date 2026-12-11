@@ -182,3 +182,17 @@ tfoot td{font-weight:700;border-bottom:0;padding-top:14px}
 :root[data-theme=dark] .ac-list{box-shadow:0 12px 28px rgba(0,0,0,.55)}
 .link-btn{border:0;background:none;padding:0;color:var(--accent);font:500 12px Inter,"Segoe UI",sans-serif;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
 .link-btn:hover{color:var(--accent-d)}
+
+/* transaction edit / lock / delete */
+.tx-actions{display:flex;gap:6px;justify-content:flex-end}
+.icon-btn.act-edit:hover{color:var(--accent);border-color:var(--accent)}
+.icon-btn.act-lock:hover{color:#B45309;border-color:#F59E0B}
+.lock-tag{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:var(--muted);background:var(--cash-bg);padding:5px 10px;border-radius:999px;white-space:nowrap;cursor:help}
+tr.row-locked td{background:var(--line)}
+tr.row-editing td{background:var(--accent-l)}
+.edit-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;background:var(--accent-l);color:var(--ink);font-size:13px}
+.edit-bar svg{vertical-align:-2px;color:var(--accent)}
+form.editing{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+th.act,td.act{position:sticky;right:0;background:var(--surface);padding-left:10px!important;box-shadow:-8px 0 8px -8px rgba(15,23,42,.18)}
+tr.row-editing td.act{background:var(--accent-l)}
+tr.row-locked td.act{background:var(--line)}

@@ -47,6 +47,14 @@ GitHub Pages republishes within a minute or two. The phone picks up the new vers
 
 Want to look around first? On the welcome screen, click **Try it with sample data**. When you're ready for your real data, go to **Settings & backup › Delete this user's data**.
 
+## Edit, lock and delete transactions
+Each row in **Transactions › Transaction history** has three buttons on the right:
+- **✎ Edit:** loads the transaction back into the form above. Change what you need and click **Save changes**, or click **Cancel edit** to leave it as it was.
+- **🔒 Lock:** locks the transaction for good. A locked transaction can never be edited, deleted or unlocked, so check the figures first. It shows a "Locked" tag instead of the buttons.
+- **✕ Delete:** removes the transaction after you confirm.
+
+Stockbook won't save an edit or deletion that would leave a later sale selling more shares than you held at the time; it tells you which sale to fix first. Note that **Delete this user's data** and **Restore from backup** replace everything for that user, locked transactions included.
+
 ## Symbol suggestions
 - Start typing a symbol **or** a company name (e.g. `JKH`, `keells`, `sampath`) in any Stock field, then pick from the list with the arrow keys and Enter, or by tapping. Stocks you own come first. On **Sell**, only stocks you hold are shown.
 - Picking one fills in the full symbol, the company name and the sector. So does typing a full symbol like `DIAL` and moving on. You can still change any of them.
