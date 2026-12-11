@@ -82,8 +82,8 @@ function todayISO() { const d = new Date(); d.setMinutes(d.getMinutes() - d.getT
 function dLabel(iso) { if (!iso) return '—'; const [y, m, d] = iso.split('-'); return `${+d} ${MONTHS[+m - 1]} ${y}`; }
 function normSym(s) { s = String(s || '').trim().toUpperCase().replace(/\s+/g, ''); if (s && s.indexOf('.') < 0) s += '.N0000'; return s; }
 function short(sym) { return String(sym).split('.')[0]; }
-function nameOf(sym) { return (S.stocks[sym] && S.stocks[sym].name) || ''; }
-function sectorOf(sym) { return (S.stocks[sym] && S.stocks[sym].sector) || 'Other'; }
+function nameOf(sym) { return (S.stocks[sym] && S.stocks[sym].name) || (CSE_MAP.get(sym) || {}).name || ''; }
+function sectorOf(sym) { return (S.stocks[sym] && S.stocks[sym].sector) || (CSE_MAP.get(sym) || {}).sector || 'Other'; }
 function yoaStart(iso) { const y = +iso.slice(0, 4), m = +iso.slice(5, 7); return m >= 4 ? y : y - 1; }
 function yoaLabel(y) { return `${y}/${String((y + 1) % 100).padStart(2, '0')}`; }
 function knownSyms() {
@@ -91,6 +91,98 @@ function knownSyms() {
   S.txns.forEach((t) => t.sym && set.add(t.sym));
   S.watch.forEach((w) => set.add(w.sym));
   return [...set].sort();
+}
+
+/* ---------- symbol suggestions & auto-fill ---------- */
+// Directory = built-in CSE list (cse-companies.js) + every stock this user has added (theirs win).
+const CSE_MAP = new Map((window.CSE_COMPANIES || []).map((r) => [r[0], { sym: r[0], name: r[1], sector: r[2] }]));
+function directory() {
+  const m = new Map(CSE_MAP);
+  knownSyms().forEach((s) => { const b = CSE_MAP.get(s) || {}, x = S.stocks[s] || {};
+    m.set(s, { sym: s, name: x.name || b.name || '', sector: (x.sector && x.sector !== 'Other' ? x.sector : b.sector) || x.sector || 'Other', mine: true }); });
+  return m;
+}
+function lookupSym(raw) {
+  const q = String(raw || '').trim().toUpperCase().replace(/\s+/g, ''); if (!q) return null;
+  const d = directory(); return d.get(q) || d.get(normSym(q)) || null;
+}
+function suggestList(q, mode) {
+  q = String(q || '').trim().toUpperCase(); if (!q) return [];
+  const c = mode === 'sell' ? compute() : null;
+  const held = c ? new Set(c.holdings.map((h) => h.sym)) : null;
+  const out = [];
+  directory().forEach((x) => {
+    if (held && !held.has(x.sym)) return;
+    const s = short(x.sym), n = x.name.toUpperCase();
+    let score = -1;
+    if (s === q || x.sym === q) score = 0; else if (s.startsWith(q)) score = 1; else if (n.startsWith(q)) score = 2;
+    else if (n.split(/[\s(&]+/).some((w) => w.startsWith(q))) score = 3; else if (s.includes(q)) score = 4; else if (n.includes(q)) score = 5;
+    if (score >= 0) out.push({ x, score: score - (x.mine ? 0.5 : 0) });
+  });
+  return out.sort((a, b) => a.score - b.score || a.x.sym.localeCompare(b.x.sym)).slice(0, 8).map((o) => o.x);
+}
+function hl(text, q) {
+  const i = text.toUpperCase().indexOf(q.toUpperCase());
+  return i < 0 || !q ? esc(text) : esc(text.slice(0, i)) + '<mark>' + esc(text.slice(i, i + q.length)) + '</mark>' + esc(text.slice(i + q.length));
+}
+const AC = { el: null, items: [], idx: -1 };
+function acBox(el) { return el.parentElement.querySelector('.ac-list'); }
+function acOpen(el) {
+  const box = acBox(el); if (!box) return;
+  const q = el.value.trim(); AC.el = el; AC.items = suggestList(q, el.dataset.suggest); AC.idx = AC.items.length ? 0 : -1;
+  const c = el.dataset.suggest === 'sell' || AC.items.some((x) => x.mine) ? compute() : null;
+  if (!q || !AC.items.length) {
+    box.innerHTML = q ? `<div class="ac-empty">${el.dataset.suggest === 'sell' ? "You don't hold a stock matching" : 'No match in the list for'} "${esc(q)}".${el.dataset.suggest === 'sell' ? '' : ' You can still type the full symbol, e.g. ABCD.N0000.'}</div>` : '';
+    box.hidden = !q; el.setAttribute('aria-expanded', String(!!q)); return;
+  }
+  box.innerHTML = AC.items.map((x, i) => { const p = c && c.pos[x.sym];
+    return `<div class="ac-item" role="option" id="ac-opt-${i}" data-i="${i}" aria-selected="${i === AC.idx}">
+      <span class="ac-sym">${hl(short(x.sym), q)}<small>.${esc(x.sym.split('.')[1] || '')}</small></span>
+      <span class="ac-name"><span class="ac-n">${hl(x.name || '(no name)', q)}</span><small>${esc(x.sector)}${p && p.qty ? ` · you hold ${fmt(p.qty)}` : x.mine ? ' · yours' : ''}</small></span></div>`; }).join('');
+  box.hidden = false; el.setAttribute('aria-expanded', 'true'); el.setAttribute('aria-activedescendant', 'ac-opt-0');
+}
+function acClose() { if (!AC.el) return; const box = acBox(AC.el); if (box) box.hidden = true; AC.el.setAttribute('aria-expanded', 'false'); AC.el.removeAttribute('aria-activedescendant'); AC.el = null; AC.items = []; AC.idx = -1; }
+function acMove(d) {
+  if (!AC.items.length) return; AC.idx = (AC.idx + d + AC.items.length) % AC.items.length;
+  acBox(AC.el).querySelectorAll('.ac-item').forEach((n, i) => { n.setAttribute('aria-selected', String(i === AC.idx)); if (i === AC.idx) n.scrollIntoView({ block: 'nearest' }); });
+  AC.el.setAttribute('aria-activedescendant', 'ac-opt-' + AC.idx);
+}
+function acPick(i) {
+  const el = AC.el, x = AC.items[i]; if (!el || !x) return;
+  el.value = x.sym; acClose(); fillFromSym(el, true);
+  const next = el.form && (el.form.elements.qty || el.form.elements.target || el.form.elements.label || el.form.elements.value); if (next) next.focus();
+}
+// Fill company name / sector (only fields that are empty or were filled automatically) and show what was found.
+function fillFromSym(el, picked) {
+  const f = el.form, info = el.closest('.field').querySelector('.ac-info'), raw = el.value.trim();
+  const hit = lookupSym(raw);
+  if (hit) el.value = hit.sym;
+  const setIf = (name, v) => { const inp = f && f.elements[name]; if (!inp || inp.type === 'hidden') return;
+    if (!inp.value.trim() || inp.dataset.auto === '1') { inp.value = v || ''; inp.dataset.auto = v ? '1' : ''; } };
+  if (hit) { setIf('name', hit.name); if (f && f.elements.sector && f.elements.sector.tagName === 'INPUT') setIf('sector', hit.sector); }
+  else { ['name', 'sector'].forEach((n) => { const inp = f && f.elements[n]; if (inp && inp.dataset.auto === '1') { inp.value = ''; inp.dataset.auto = ''; } }); }
+  if (info) info.innerHTML = !raw ? '' : hit ? `<span class="gain">✓</span> ${esc(hit.name || hit.sym)} · ${esc(hit.sector)}${S.stocks[hit.sym] ? '' : el.dataset.suggest === 'tx' && U.txType === 'BUY' ? ' · <span class="muted">new to your portfolio</span>' : ''}`
+    : `Not in Stockbook's list${f && f.elements.name ? ': fill in the company name' + (f.elements.sector ? ' and sector' : '') + ' below' : ''}. Check the symbol on the CSE website.`;
+  if (f && f.id === 'tx-form') updateTxSummary(true);
+  if (picked && f && f.id === 'tx-form') U.txDraft = Object.assign(U.txDraft || {}, readTxForm() || {});
+}
+document.addEventListener('input', (e) => { const el = e.target.closest('[data-suggest]'); if (el) { acOpen(el); const info = el.closest('.field').querySelector('.ac-info'); if (info) info.innerHTML = ''; } });
+document.addEventListener('focusin', (e) => { const el = e.target.closest('[data-suggest]'); if (el && el.value.trim() && !lookupSym(el.value)) acOpen(el); });
+document.addEventListener('keydown', (e) => {
+  const el = e.target.closest('[data-suggest]'); if (!el || AC.el !== el) return;
+  if (e.key === 'ArrowDown') { e.preventDefault(); acMove(1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); acMove(-1); }
+  else if (e.key === 'Enter' && AC.idx >= 0) { e.preventDefault(); acPick(AC.idx); }
+  else if (e.key === 'Escape' || e.key === 'Tab') { if (e.key === 'Tab' && AC.idx >= 0 && el.value.trim() && !lookupSym(el.value)) acPick(AC.idx); else acClose(); }
+});
+document.addEventListener('pointerdown', (e) => {
+  const it = e.target.closest('.ac-item'); if (it) { e.preventDefault(); acPick(+it.dataset.i); return; }
+  if (AC.el && !e.target.closest('.ac')) acClose();
+});
+document.addEventListener('focusout', (e) => { const el = e.target.closest('[data-suggest]'); if (!el) return;
+  setTimeout(() => { if (document.activeElement !== el) { if (AC.el === el) acClose(); fillFromSym(el); } }, 120); });
+function symField(label, mode, value, placeholder, extra) {
+  return `<label class="field">${label}<div class="ac"><input name="sym" ${extra || ''} value="${esc(value || '')}" placeholder="${placeholder}" data-suggest="${mode}" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" autocapitalize="characters" spellcheck="false"><div class="ac-list" role="listbox" hidden></div></div><small class="ac-info"></small></label>`;
 }
 let toastTimer;
 function toast(msg) {
@@ -370,7 +462,7 @@ function pageTransactions() {
     <form class="card stack grow2" style="flex:3 1 480px;gap:18px" data-submit="tx" id="tx-form" autocomplete="off">
       <div class="seg type-seg" role="group" aria-label="Transaction type" style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr))">${Object.keys(TYPES).map((k) => `<button type="button" data-action="txtype" data-v="${k}" aria-pressed="${T === k}">${TYPES[k]}</button>`).join('')}</div>
       <div class="form-grid">
-        ${isCash ? '' : `<label class="field">Stock symbol<input name="sym" list="sym-list" required value="${esc(d.sym || '')}" placeholder="e.g. JKH or JKH.N0000" data-input="txcalc"><datalist id="sym-list">${syms.map((s) => `<option value="${esc(s)}">${esc(nameOf(s))}</option>`).join('')}</datalist></label>`}
+        ${isCash ? '' : symField('Stock symbol', T === 'SELL' ? 'sell' : 'tx', d.sym, T === 'SELL' ? 'Start typing a stock you hold' : 'Type a symbol or company, e.g. JKH or Keells', 'required data-input="txcalc"')}
         <label class="field">Date<input name="date" type="date" required value="${esc(d.date || todayISO())}" max="${todayISO()}"></label>
         ${isTrade ? `<label class="field">Quantity (shares)<input name="qty" type="number" min="1" step="1" required value="${esc(d.qty || '')}" data-input="txcalc"></label>
         <label class="field">Price per share (LKR)<input name="price" type="number" min="0" step="0.01" required value="${esc(d.price || '')}" data-input="txcalc"></label>
@@ -490,7 +582,7 @@ function pageDividends() {
   <section class="card" aria-labelledby="up-h">
     <div class="card-head"><h2 id="up-h">Upcoming dividends</h2><span class="eyebrow">Add announcements from CSE disclosures. Hold the shares before the XD date to qualify.</span></div>
     <form class="form-grid no-print" data-submit="upcoming" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));align-items:end;margin-bottom:12px" autocomplete="off">
-      <label class="field">Stock<input name="sym" list="up-syms" required placeholder="e.g. SAMP"><datalist id="up-syms">${knownSyms().map((s) => `<option value="${esc(s)}">`).join('')}</datalist></label>
+      ${symField('Stock', 'any', '', 'e.g. SAMP or Sampath', 'required')}
       <label class="field">Type<input name="label" placeholder="Interim / Final"></label>
       <label class="field">XD date<input name="xd" type="date" required></label>
       <label class="field">Pay date<input name="pay" type="date"></label>
@@ -522,7 +614,7 @@ function pageWatchlist() {
   <section class="card" aria-labelledby="wl-h">
     <div class="card-head"><h2 id="wl-h">Watchlist · ${S.watch.length}</h2><span class="eyebrow">Buy zone = price at or below your target. Prices are shared with Holdings.</span></div>
     <form class="form-grid no-print" data-submit="watch" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));align-items:end;margin-bottom:12px" autocomplete="off">
-      <label class="field">Symbol<input name="sym" required placeholder="e.g. CARG"></label>
+      ${symField('Symbol', 'any', '', 'e.g. CARG or Cargills', 'required')}
       <label class="field">Company<input name="name" placeholder="Optional"></label>
       <label class="field">Target buy<input name="target" type="number" min="0" step="0.01"></label>
       <label class="field">52-wk low<input name="lo52" type="number" min="0" step="0.01"></label>
@@ -555,7 +647,7 @@ function pageWatchlist() {
     <form class="card stack grow1" data-submit="alert" aria-labelledby="new-h" autocomplete="off">
       <h2 id="new-h">New alert</h2>
       <label class="field">When<select name="kind" data-change="alertkind">${kinds.map((k) => `<option value="${k[0]}">${k[1]}</option>`).join('')}</select></label>
-      <label class="field" id="alert-sym-wrap">Stock<input name="sym" list="al-syms" placeholder="e.g. COMB"><datalist id="al-syms">${knownSyms().map((s) => `<option value="${esc(s)}">`).join('')}</datalist></label>
+      <div id="alert-sym-wrap">${symField('Stock', 'any', '', 'e.g. COMB or Commercial', '')}</div>
       <label class="field hidden" id="alert-sector-wrap">Sector<select name="sector">${sectors.map((s) => `<option>${esc(s)}</option>`).join('')}</select></label>
       <label class="field"><span id="alert-val-label">Price (LKR)</span><input name="value" type="number" min="0" step="0.01" required></label>
       <button type="submit" class="btn primary">Create alert</button>
@@ -841,7 +933,7 @@ const SUBMITS = {
       if (T === 'BUY' || T === 'SELL') t.fee = d.fee === '' ? Math.round(t.qty * t.price * S.settings.feeRate) / 100 : num(d.fee);
       if (T === 'DIV') t.wht = d.wht === '' ? Math.round(t.qty * t.price * S.settings.wht) / 100 : num(d.wht);
       if (T === 'SELL') { const held = (c.pos[t.sym] || {}).qty || 0; if (t.qty > held) return toast(`You only hold ${fmt(held)} shares of ${t.sym}.`); }
-      if (T === 'BUY' && !S.stocks[t.sym]) S.stocks[t.sym] = { name: (d.name || '').trim(), sector: (d.sector || '').trim() || 'Other' };
+      if (T === 'BUY' && !S.stocks[t.sym]) { const b = CSE_MAP.get(t.sym) || {}; S.stocks[t.sym] = { name: (d.name || '').trim() || b.name || '', sector: (d.sector || '').trim() || b.sector || 'Other' }; }
     }
     S.txns.push(t);
     if (U.txDraft._fromUp) S.upcoming = S.upcoming.filter((u) => u.id !== U.txDraft._fromUp);
@@ -853,7 +945,7 @@ const SUBMITS = {
     S.upcoming.push({ id: uid(), sym: normSym(d.sym), label: d.label.trim(), xd: d.xd, pay: d.pay, dps: num(d.dps) }); save('Upcoming dividend added'); render(true); },
   watch: (f) => { const d = Object.fromEntries(new FormData(f)); const sym = normSym(d.sym);
     if (S.watch.some((w) => w.sym === sym)) return toast(`${sym} is already on your watchlist.`);
-    if (d.name.trim() && !S.stocks[sym]) S.stocks[sym] = { name: d.name.trim(), sector: 'Other' };
+    if (!S.stocks[sym]) { const b = CSE_MAP.get(sym) || {}; if (d.name.trim() || b.name) S.stocks[sym] = { name: d.name.trim() || b.name, sector: b.sector || 'Other' }; }
     S.watch.push({ sym, target: num(d.target), lo52: num(d.lo52), hi52: num(d.hi52), note: d.note.trim() }); save(`${short(sym)} added to watchlist`); render(true); },
   alert: (f) => { const d = Object.fromEntries(new FormData(f));
     let sym = d.kind === 'sector' ? d.sector : d.kind === 'portfolio' ? '' : normSym(d.sym);

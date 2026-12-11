@@ -1,6 +1,6 @@
 /* Stockbook offline support. Change VERSION whenever app files change so phones pick up the update. */
-const VERSION = 'stockbook-v2';
-const FILES = ['./', './index.html', './app.js', './styles.css', './manifest.webmanifest', './stockbook-icon.png',
+const VERSION = 'stockbook-v3';
+const FILES = ['./', './index.html', './app.js', './cse-companies.js', './styles.css', './manifest.webmanifest', './stockbook-icon.png',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {

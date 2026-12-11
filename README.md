@@ -47,6 +47,11 @@ GitHub Pages republishes within a minute or two. The phone picks up the new vers
 
 Want to look around first? On the welcome screen, click **Try it with sample data**. When you're ready for your real data, go to **Settings & backup › Delete this user's data**.
 
+## Symbol suggestions
+- Start typing a symbol **or** a company name (e.g. `JKH`, `keells`, `sampath`) in any Stock field, then pick from the list with the arrow keys and Enter, or by tapping. Stocks you own come first. On **Sell**, only stocks you hold are shown.
+- Picking one fills in the full symbol, the company name and the sector. So does typing a full symbol like `DIAL` and moving on. You can still change any of them.
+- Suggestions come from a built-in list of about 110 CSE companies in `cse-companies.js`, plus every stock you have added. It is not an official list, so a company that is new, renamed or delisted may be missing or out of date. You can always type any symbol yourself.
+
 ## Users and appearance
 - **Users:** in **Settings & backup › Users**, type a name and click **Create user** (or pick **+ New user…** from the menu at the top). Each user has their own separate portfolio, watchlist, alerts and defaults on this device. Switch users from the menu at the top. Your existing data becomes the first user, "My portfolio" (you can rename it). There is no password, so anyone using the device can open any user.
 - **Backups are per user:** a backup holds only the user you're using, and restoring replaces only that user. Back up each user separately.
@@ -70,6 +75,7 @@ Your data lives only in this browser. Clearing browsing data, resetting the brow
 ## Files in this folder
 - `index.html`: open this
 - `app.js`: the app's logic
+- `cse-companies.js`: built-in list of CSE companies for symbol suggestions
 - `styles.css`: the look
 - `README.md`: this guide
 - `stockbook.ico`, `stockbook-icon.png`: the Stockbook icon (desktop shortcut and browser tab)
