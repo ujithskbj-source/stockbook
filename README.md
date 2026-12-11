@@ -50,6 +50,7 @@ Want to look around first? On the welcome screen, click **Try it with sample dat
 ## Symbol suggestions
 - Start typing a symbol **or** a company name (e.g. `JKH`, `keells`, `sampath`) in any Stock field, then pick from the list with the arrow keys and Enter, or by tapping. Stocks you own come first. On **Sell**, only stocks you hold are shown.
 - Picking one fills in the full symbol, the company name and the sector. So does typing a full symbol like `DIAL` and moving on. You can still change any of them.
+- A stock that is not in the list, or was saved without a name: on **Holdings**, click **+ Add company name** (or **Edit**) under the symbol to set its name and sector.
 - Suggestions come from a built-in list of about 110 CSE companies in `cse-companies.js`, plus every stock you have added. It is not an official list, so a company that is new, renamed or delisted may be missing or out of date. You can always type any symbol yourself.
 
 ## Users and appearance

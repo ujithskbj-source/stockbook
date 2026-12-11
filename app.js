@@ -83,7 +83,8 @@ function dLabel(iso) { if (!iso) return '—'; const [y, m, d] = iso.split('-');
 function normSym(s) { s = String(s || '').trim().toUpperCase().replace(/\s+/g, ''); if (s && s.indexOf('.') < 0) s += '.N0000'; return s; }
 function short(sym) { return String(sym).split('.')[0]; }
 function nameOf(sym) { return (S.stocks[sym] && S.stocks[sym].name) || (CSE_MAP.get(sym) || {}).name || ''; }
-function sectorOf(sym) { return (S.stocks[sym] && S.stocks[sym].sector) || (CSE_MAP.get(sym) || {}).sector || 'Other'; }
+function symCell(sym) { const n = nameOf(sym); return `<div class="sym">${esc(sym)}</div>${n ? `<div class="sub-line">${esc(n)}</div>` : ''}`; }
+function sectorOf(sym) { const own = S.stocks[sym] && S.stocks[sym].sector; return (own && own !== 'Other' ? own : (CSE_MAP.get(sym) || {}).sector) || own || 'Other'; }
 function yoaStart(iso) { const y = +iso.slice(0, 4), m = +iso.slice(5, 7); return m >= 4 ? y : y - 1; }
 function yoaLabel(y) { return `${y}/${String((y + 1) % 100).padStart(2, '0')}`; }
 function knownSyms() {
@@ -399,7 +400,7 @@ function activityRow(t) {
   const title = t.sym || (t.type === 'DEP' ? 'Cash deposit' : 'Cash withdrawal');
   const detail = t.type === 'BUY' || t.type === 'SELL' ? `${fmt(t.qty)} @ ${fmt(t.price, 2)}` : t.type === 'DIV' ? `${fmt(t.price, 2)} per share` : (t.note || 'Cash');
   const amt = txAmount(t);
-  return `<div class="list-row num"><span class="badge ${b}" style="width:48px;text-align:center">${tag}</span><div class="grow"><div class="sym">${esc(title)}</div><div class="sub-line">${esc(detail)} · ${dLabel(t.date)}</div></div><b>${fmt(Math.abs(amt))}</b></div>`;
+  return `<div class="list-row num"><span class="badge ${b}" style="width:48px;text-align:center">${tag}</span><div class="grow"><div class="sym">${esc(title)}${t.sym && nameOf(t.sym) ? ` <span class="sub-line" style="font-weight:400">${esc(nameOf(t.sym))}</span>` : ''}</div><div class="sub-line">${esc(detail)} · ${dLabel(t.date)}</div></div><b>${fmt(Math.abs(amt))}</b></div>`;
 }
 function txAmount(t) {
   if (t.type === 'BUY') return -(t.qty * t.price + t.fee);
@@ -434,7 +435,7 @@ function pageHoldings() {
   <section class="card" style="padding-top:4px" aria-label="Holdings table">
     <div class="table-box"><table style="min-width:960px"><thead><tr>
       <th class="l">Stock</th><th class="l">Sector</th><th>Qty</th><th>Avg cost</th><th>Last price (edit)</th><th>Today</th><th>Market value</th><th>Unrealised P/L</th><th style="width:110px">Weight</th></tr></thead><tbody>
-    ${rows.map((h) => `<tr><td class="l"><div class="sym">${esc(h.sym)}</div><div class="sub-line">${esc(h.name)}</div></td><td class="l">${esc(h.sector)}</td>
+    ${rows.map((h) => `<tr><td class="l"><div class="sym">${esc(h.sym)}</div><div class="sub-line">${h.name ? esc(h.name) + ' ' : ''}<button class="link-btn no-print" data-action="edit-stock" data-sym="${esc(h.sym)}">${h.name ? 'Edit' : '+ Add company name'}</button></div></td><td class="l">${esc(h.sector)}</td>
       <td>${fmt(h.qty)}</td><td>${fmt(h.avg, 2)}</td>
       <td><label class="sr" for="p-${esc(h.sym)}">Last price for ${esc(h.sym)}</label><input class="cell" id="p-${esc(h.sym)}" type="number" step="0.01" min="0" value="${h.priced ? h.ltp.toFixed(2) : ''}" placeholder="${h.priced ? '' : 'enter'}" data-change="price" data-sym="${esc(h.sym)}"></td>
       <td class="${cls(h.dayPct)}" style="font-weight:600">${h.dayPct ? (h.dayPct > 0 ? '▲ ' : '▼ ') + fmt(Math.abs(h.dayPct), 1) + '%' : '0.0%'}</td>
@@ -488,7 +489,7 @@ function pageTransactions() {
         <select data-change="txfilter" aria-label="Filter by type" style="height:36px"><option value="ALL">All types</option>${Object.keys(TYPES).map((k) => `<option value="${k}" ${U.txFilter === k ? 'selected' : ''}>${TYPES[k]}</option>`).join('')}</select>
         <button class="btn sm" data-action="export-ledger">Export CSV</button></div></div>
     <div class="table-box"><table style="min-width:760px"><thead><tr><th class="l">Date</th><th class="l">Type</th><th class="l">Stock</th><th>Qty</th><th>Price</th><th>Fees / WHT</th><th>Net amount</th><th class="l">Note</th><th><span class="sr">Delete</span></th></tr></thead><tbody>
-    ${list.map((t) => `<tr><td class="l muted">${dLabel(t.date)}</td><td class="l"><b>${TYPES[t.type]}</b></td><td class="l">${esc(t.sym || '—')}</td>
+    ${list.map((t) => `<tr><td class="l muted">${dLabel(t.date)}</td><td class="l"><b>${TYPES[t.type]}</b></td><td class="l">${t.sym ? symCell(t.sym) : '—'}</td>
       <td>${t.qty ? fmt(t.qty) : '—'}</td><td>${t.price ? fmt(t.price, 2) : '—'}</td><td>${t.fee ? fmt(t.fee, 2) : t.wht ? fmt(t.wht, 2) : '—'}</td>
       <td class="${cls(txAmount(t))}" style="font-weight:600">${sg(txAmount(t), 2)}</td><td class="l muted" style="max-width:200px">${esc(t.note || '')}</td>
       <td><button class="icon-btn no-print" data-action="del-tx" data-id="${t.id}" aria-label="Delete this ${TYPES[t.type].toLowerCase()}">${xIcon}</button></td></tr>`).join('') || '<tr><td colspan="9" class="empty">No transactions yet.</td></tr>'}
@@ -511,7 +512,7 @@ function updateTxSummary(autoFee) {
   if (autoFee && T === 'DIV' && form.wht && !form.wht.dataset.touched) form.wht.value = gross ? (gross * S.settings.wht / 100).toFixed(2) : '';
   const fee = num(form.fee ? form.fee.value : 0), wht = num(form.wht ? form.wht.value : 0);
   const known = !!S.stocks[sym];
-  const ns = $('#new-stock'); if (ns) ns.classList.toggle('hidden', !(T === 'BUY' && sym && !known));
+  const ns = $('#new-stock'); if (ns) ns.classList.toggle('hidden', !(T === 'BUY' && sym && (!known || !S.stocks[sym].name)));
   const pos = c.pos[sym] || { qty: 0, cost: 0 };
   const avg = pos.qty ? pos.cost / pos.qty : 0;
   let lines = '', after = '';
@@ -555,7 +556,7 @@ function pageDividends() {
   const up = S.upcoming.slice().sort((a, b) => (a.xd || '').localeCompare(b.xd || ''));
   let ug = 0, un = 0;
   const upRows = up.map((u) => { const held = (c.pos[u.sym] || {}).qty || 0, g = held * u.dps; ug += g; un += g * (1 - wht);
-    return `<tr><td class="l"><div class="sym">${esc(u.sym)}</div><div class="sub-line">${esc(u.label || 'Dividend')}</div></td><td class="l">${dLabel(u.xd)}</td><td class="l muted">${dLabel(u.pay)}</td><td>${fmt(u.dps, 2)}</td><td>${fmt(held)}</td><td>${fmt(g)}</td><td><b>${fmt(g * (1 - wht))}</b></td>
+    return `<tr><td class="l"><div class="sym">${esc(u.sym)}</div><div class="sub-line">${esc([nameOf(u.sym), u.label || 'Dividend'].filter(Boolean).join(' · '))}</div></td><td class="l">${dLabel(u.xd)}</td><td class="l muted">${dLabel(u.pay)}</td><td>${fmt(u.dps, 2)}</td><td>${fmt(held)}</td><td>${fmt(g)}</td><td><b>${fmt(g * (1 - wht))}</b></td>
     <td class="no-print" style="white-space:nowrap"><button class="btn sm" data-action="up-received" data-id="${u.id}">Mark received</button> <button class="icon-btn" data-action="del-up" data-id="${u.id}" aria-label="Remove ${esc(u.sym)} upcoming dividend">${xIcon}</button></td></tr>`; }).join('');
   return `<div class="wrap">
   ${head('Amounts received are net of withholding tax · LKR', 'Dividends', `<button class="btn primary" data-action="go-div">+ Record dividend</button>`)}
@@ -576,7 +577,7 @@ function pageDividends() {
     <section class="card grow1 stack" aria-labelledby="bs-h">
       <h2 id="bs-h">By stock · ${yr}</h2>
       <div class="stack num" style="gap:10px;font-size:13px">${bs.map(([s, v]) => { const p = c.pos[s]; const yoc = p && p.cost ? v / p.cost * 100 : 0;
-        return `<div><div style="display:flex;justify-content:space-between;gap:8px"><span class="sym">${esc(s)}</span><span><b>${fmt(v)}</b>${yoc ? ` <span class="muted">· ${fmt(yoc, 1)}% YoC</span>` : ''}</span></div><div class="bar"><span style="width:${v / bmax * 100}%;background:#1E3A8A"></span></div></div>`; }).join('') || '<div class="muted">No dividends recorded in this year.</div>'}</div>
+        return `<div><div style="display:flex;justify-content:space-between;gap:8px"><span><span class="sym">${esc(short(s))}</span> <span class="muted">${esc(nameOf(s))}</span></span><span style="white-space:nowrap"><b>${fmt(v)}</b>${yoc ? ` <span class="muted">· ${fmt(yoc, 1)}% YoC</span>` : ''}</span></div><div class="bar"><span style="width:${v / bmax * 100}%;background:#1E3A8A"></span></div></div>`; }).join('') || '<div class="muted">No dividends recorded in this year.</div>'}</div>
     </section>
   </div>
   <section class="card" aria-labelledby="up-h">
@@ -680,7 +681,7 @@ function pageReports() {
   <section class="card" aria-labelledby="rg-h">
     <div class="card-head"><h2 id="rg-h">Realised gains and losses</h2><span class="eyebrow">Cost = average cost incl. buy fees · proceeds after sell fees</span></div>
     <div class="table-box"><table style="min-width:820px"><thead><tr><th class="l">Stock</th><th class="l">Sold</th><th>Qty</th><th>Sell price</th><th>Avg cost</th><th>Cost</th><th>Proceeds</th><th>Gain / loss</th></tr></thead><tbody>
-    ${sales.map((r) => `<tr><td class="l sym">${esc(r.t.sym)}</td><td class="l">${dLabel(r.t.date)}</td><td>${fmt(r.t.qty)}</td><td>${fmt(r.t.price, 2)}</td><td>${fmt(r.avg, 2)}</td><td>${fmt(r.cost)}</td><td>${fmt(r.proceeds)}</td><td class="${cls(r.gain)}" style="font-weight:600">${sg(r.gain)}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">No sales in this year.</td></tr>'}
+    ${sales.map((r) => `<tr><td class="l">${symCell(r.t.sym)}</td><td class="l">${dLabel(r.t.date)}</td><td>${fmt(r.t.qty)}</td><td>${fmt(r.t.price, 2)}</td><td>${fmt(r.avg, 2)}</td><td>${fmt(r.cost)}</td><td>${fmt(r.proceeds)}</td><td class="${cls(r.gain)}" style="font-weight:600">${sg(r.gain)}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">No sales in this year.</td></tr>'}
     </tbody>${sales.length ? `<tfoot><tr><td class="l" colspan="5">Total</td><td>${fmt(tc)}</td><td>${fmt(tp)}</td><td>${sg(tp - tc)}</td></tr></tfoot>` : ''}</table></div>
   </section>
   <section class="card" aria-labelledby="dc-h">
@@ -887,6 +888,11 @@ const ACTIONS = {
     S = sampleState(); save('Sample data loaded'); location.hash = '#/overview'; render(); },
   theme: (el) => { const t = el.dataset.v === 'dark' ? 'dark' : 'light'; try { localStorage.setItem(THEME_KEY, t); } catch (e) { /* ignore */ }
     applyTheme(t); render(true); toast(t === 'dark' ? 'Dark appearance on' : 'Light appearance on'); },
+  'edit-stock': (el) => { const sym = el.dataset.sym, cur = S.stocks[sym] || {}, b = CSE_MAP.get(sym) || {};
+    const n = prompt('Company name for ' + sym + ':', cur.name || b.name || ''); if (n === null) return;
+    const s = prompt('Sector for ' + sym + ' (e.g. ' + SECTORS.slice(0, 4).join(', ') + '):', cur.sector && cur.sector !== 'Other' ? cur.sector : b.sector || cur.sector || 'Other'); if (s === null) return;
+    const sec = SECTORS.find((x) => x.toLowerCase() === s.trim().toLowerCase()) || s.trim() || 'Other';
+    S.stocks[sym] = { name: n.trim(), sector: sec }; save('Saved ' + short(sym) + ' details'); render(true); },
   'switch-user': (el) => switchUser(el.dataset.id),
   'rename-user': (el) => { const u = USERS.list.find((x) => x.id === el.dataset.id); if (!u) return;
     const n = cleanName(prompt('New name for this user:', u.name)); if (!n || n === u.name) return;
@@ -933,7 +939,7 @@ const SUBMITS = {
       if (T === 'BUY' || T === 'SELL') t.fee = d.fee === '' ? Math.round(t.qty * t.price * S.settings.feeRate) / 100 : num(d.fee);
       if (T === 'DIV') t.wht = d.wht === '' ? Math.round(t.qty * t.price * S.settings.wht) / 100 : num(d.wht);
       if (T === 'SELL') { const held = (c.pos[t.sym] || {}).qty || 0; if (t.qty > held) return toast(`You only hold ${fmt(held)} shares of ${t.sym}.`); }
-      if (T === 'BUY' && !S.stocks[t.sym]) { const b = CSE_MAP.get(t.sym) || {}; S.stocks[t.sym] = { name: (d.name || '').trim() || b.name || '', sector: (d.sector || '').trim() || b.sector || 'Other' }; }
+      if (T === 'BUY' && (!S.stocks[t.sym] || !S.stocks[t.sym].name)) { const b = CSE_MAP.get(t.sym) || {}; S.stocks[t.sym] = { name: (d.name || '').trim() || b.name || '', sector: (d.sector || '').trim() || b.sector || 'Other' }; }
     }
     S.txns.push(t);
     if (U.txDraft._fromUp) S.upcoming = S.upcoming.filter((u) => u.id !== U.txDraft._fromUp);

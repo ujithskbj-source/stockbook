@@ -180,3 +180,5 @@ tfoot td{font-weight:700;border-bottom:0;padding-top:14px}
 .ac-empty{padding:10px;font-size:13px;color:var(--muted);font-weight:400}
 .ac-info:empty{display:none}
 :root[data-theme=dark] .ac-list{box-shadow:0 12px 28px rgba(0,0,0,.55)}
+.link-btn{border:0;background:none;padding:0;color:var(--accent);font:500 12px Inter,"Segoe UI",sans-serif;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.link-btn:hover{color:var(--accent-d)}
