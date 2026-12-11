@@ -47,6 +47,18 @@ GitHub Pages republishes within a minute or two. The phone picks up the new vers
 
 Want to look around first? On the welcome screen, click **Try it with sample data**. When you're ready for your real data, go to **Settings & backup › Delete this user's data**.
 
+## Holdings: in my hand and sold
+- **In my hand:** every stock you still hold, with quantity, average and total cost, **today's close**, **yesterday's close**, the change, market value and unrealised profit or loss.
+- **Sold:** every sale in full detail. For each one you see the date, quantity, when you started holding the stock and for how long, the average buy cost and total cost, sell price, sale value, sell fees, net amount received, **profit or loss** and return %, and how many shares are left. Totals and a by-stock summary are underneath. You can filter by tax year or stock, and **Export CSV** downloads it.
+
+## Automatic prices from the CSE
+- After the market closes (2:30 pm) on each trading day, a scheduled job on GitHub fetches the closing prices of every CSE company from the CSE website (www.cse.lk) and saves them in `prices.json` next to the app. It runs at about 2:50 pm, with a second try at 5:15 pm.
+- Stockbook reads that file whenever you open it (on the laptop and the phone, when online) and updates your stocks' **today's close** and **yesterday's close**. Use **Check now** on Holdings to look again.
+- A price you type yourself is kept until a newer CSE close arrives. Offline, the last prices are used.
+- The job lives in `.github/workflows/prices.yml` and `scripts/fetch-prices.mjs`. You can see its runs under the repository's **Actions** tab, and run it by hand with **Run workflow**.
+- It reads the public data the CSE website itself shows. It is not an official CSE service, so if the CSE changes its website the job may stop working. Stockbook then keeps the last prices, and you can type prices in.
+- GitHub pauses scheduled jobs in a repository that has had no activity for 60 days. The job's own daily price updates count as activity, so this shouldn't happen. If it ever does, open the Actions tab and re-enable it.
+
 ## Edit, lock and delete transactions
 Each row in **Transactions › Transaction history** has three buttons on the right:
 - **✎ Edit:** loads the transaction back into the form above. Change what you need and click **Save changes**, or click **Cancel edit** to leave it as it was.
@@ -91,3 +103,5 @@ Your data lives only in this browser. Clearing browsing data, resetting the brow
 - `stockbook.ico`, `stockbook-icon.png`: the Stockbook icon (desktop shortcut and browser tab)
 - `Add desktop shortcut.cmd`: creates or updates the desktop shortcut with the icon
 - `manifest.webmanifest`, `sw.js`, `icons/`: make Stockbook installable and usable offline on a phone
+- `prices.json`: the latest CSE closing prices (updated automatically)
+- `.github/workflows/prices.yml`, `scripts/fetch-prices.mjs`: the daily job that updates `prices.json`

@@ -49,7 +49,7 @@ function applyTheme(t) { if (t === 'dark') document.documentElement.dataset.them
 let S = load();
 const U = { // screen state that is not saved
   hFilter: 'All', hSort: 'value', txType: 'BUY', txDraft: {}, txFilter: 'ALL', txSearch: '',
-  divYear: null, yoa: null, chartRange: 'ALL', pasteOpen: false
+  divYear: null, yoa: null, chartRange: 'ALL', pasteOpen: false, hView: 'hand', soldYear: 'ALL', soldSym: 'ALL'
 };
 
 /* ---------- storage ---------- */
@@ -105,7 +105,7 @@ function formatName(raw) {
   s = s.split(' ').map(word).join(' ');
   return s ? s + ' PLC' + tail : '';
 }
-function nameOf(sym) { return formatName(S.stocks[sym] && S.stocks[sym].name) || (CSE_MAP.get(sym) || {}).name || ''; }
+function nameOf(sym) { return formatName(S.stocks[sym] && S.stocks[sym].name) || (CSE_MAP.get(sym) || {}).name || (FEED ? feedName(sym) : '') || ''; }
 function tidyNames(state) { Object.keys(state.stocks || {}).forEach((k) => { const x = state.stocks[k]; if (x && x.name) x.name = formatName(x.name); }); return state; }
 function symCell(sym) { const n = nameOf(sym); return `<div class="sym">${esc(sym)}</div>${n ? `<div class="sub-line">${esc(n)}</div>` : ''}`; }
 function sectorOf(sym) { const own = S.stocks[sym] && S.stocks[sym].sector; return (own && own !== 'Other' ? own : (CSE_MAP.get(sym) || {}).sector) || own || 'Other'; }
@@ -121,8 +121,54 @@ function knownSyms() {
 /* ---------- symbol suggestions & auto-fill ---------- */
 // Directory = built-in CSE list (cse-companies.js) + every stock this user has added (theirs win).
 const CSE_MAP = new Map((window.CSE_COMPANIES || []).map((r) => [r[0], { sym: r[0], name: formatName(r[1]), sector: r[2] }]));
+
+/* ---------- automatic CSE closing prices ---------- */
+// A daily job on GitHub (.github/workflows/prices.yml) saves the CSE's closing prices to prices.json next to the app.
+// The app reads it (from the same site, or from the live site when opened as a file) and fills in prices for your stocks.
+const FEED_REMOTE = 'https://ujithskbj-source.github.io/stockbook/prices.json';
+const FEED_KEY = 'stockbook.feed';
+let FEED = (() => { try { const f = JSON.parse(localStorage.getItem(FEED_KEY) || 'null'); return f && f.stocks ? f : null; } catch (e) { return null; } })();
+const FEEDST = { loading: false, error: '', checked: 0 };
+function feedName(sym) { const f = FEED && FEED.stocks[sym]; return f ? formatName(f.n) : ''; }
+// Put the feed's closing prices on every stock this user has (unless they typed a price for a later day).
+function applyFeed() {
+  if (!FEED || !FEED.stocks) return 0;
+  const d = FEED.tradeDate; let n = 0;
+  new Set(knownSyms().concat(compute().holdings.map((h) => h.sym))).forEach((sym) => {
+    const f = FEED.stocks[sym]; if (!f) return;
+    const ex = S.prices[sym];
+    if (ex && !ex.auto && ex.date && ex.date > d) return;
+    if (ex && ex.auto && ex.date === d && ex.ltp === f.c && ex.prev === f.p) return;
+    S.prices[sym] = { ltp: f.c, prev: f.p, date: d, auto: true }; n++;
+  });
+  return n;
+}
+async function refreshFeed(force) {
+  if (FEEDST.loading || (!force && Date.now() - FEEDST.checked < 15 * 60 * 1000)) return;
+  FEEDST.loading = true; FEEDST.error = ''; if (force) render(true);
+  const urls = /^https?:$/.test(location.protocol) ? ['prices.json', FEED_REMOTE] : [FEED_REMOTE];
+  let got = null;
+  for (const u of urls) {
+    try { const r = await fetch(u + '?t=' + Date.now(), { cache: 'no-store' }); if (!r.ok) continue;
+      const d = await r.json(); if (d && d.stocks && d.tradeDate) { got = d; break; } } catch (e) { /* try the next one */ }
+  }
+  FEEDST.loading = false; FEEDST.checked = Date.now();
+  if (got) { FEED = got; try { localStorage.setItem(FEED_KEY, JSON.stringify(got)); } catch (e) { /* ignore */ } }
+  else FEEDST.error = navigator.onLine === false ? 'You are offline.' : "Couldn't reach the price file.";
+  const n = applyFeed(); if (n) save();
+  if (force) toast(got ? (n ? `Updated ${n} price${n === 1 ? '' : 's'} to the CSE close of ${dLabel(got.tradeDate)}` : `Prices are already up to date (CSE close of ${dLabel(got.tradeDate)})`) : FEEDST.error + ' Showing the last prices saved.');
+  const a = document.activeElement, typing = a && /INPUT|TEXTAREA|SELECT/.test(a.tagName) && a.closest('#app');
+  if (!typing && ['overview', 'holdings', 'watchlist', 'dividends'].includes(route())) render(true);
+}
+function feedStatus() {
+  if (FEEDST.loading) return '<span class="spin" aria-hidden="true"></span> Checking for the latest CSE prices…';
+  if (!FEED) return `Automatic prices aren't available yet${FEEDST.error ? ' (' + esc(FEEDST.error) + ')' : ''}. You can type prices in below.`;
+  const age = Math.round((new Date(todayISO()) - new Date(FEED.tradeDate)) / 864e5);
+  return `<b>CSE closing prices for ${new Date(FEED.tradeDate + 'T00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</b> · updated automatically after the market closes (2:30 pm)${age > 4 ? ` · <span style="color:var(--warn-ink)">${age} days old</span>` : ''}${FEEDST.error ? ` · <span class="muted">${esc(FEEDST.error)}</span>` : ''}`;
+}
 function directory() {
   const m = new Map(CSE_MAP);
+  if (FEED) Object.keys(FEED.stocks).forEach((s) => { if (!m.has(s)) m.set(s, { sym: s, name: feedName(s), sector: "Other" }); });
   knownSyms().forEach((s) => { const b = CSE_MAP.get(s) || {}, x = S.stocks[s] || {};
     m.set(s, { sym: s, name: formatName(x.name) || b.name || '', sector: (x.sector && x.sector !== 'Other' ? x.sector : b.sector) || x.sector || 'Other', mine: true }); });
   return m;
@@ -230,16 +276,20 @@ function compute() {
     if (t.type === 'DEP') { cash += t.amount; deposits += t.amount; }
     else if (t.type === 'WDL') { cash -= t.amount; deposits -= t.amount; }
     else if (t.type === 'BUY') {
-      const p = pos[t.sym] || (pos[t.sym] = { qty: 0, cost: 0, first: t.date });
+      const p = pos[t.sym] || (pos[t.sym] = { qty: 0, cost: 0, first: null, bought: 0 });
+      if (p.qty <= 1e-9) p.first = t.date; // a new position starts
+      p.bought += t.qty;
       const gross = t.qty * t.price;
       p.qty += t.qty; p.cost += gross + t.fee; cash -= gross + t.fee;
     } else if (t.type === 'SELL') {
-      const p = pos[t.sym] || (pos[t.sym] = { qty: 0, cost: 0, first: t.date });
+      const p = pos[t.sym] || (pos[t.sym] = { qty: 0, cost: 0, first: t.date, bought: 0 });
+      const opened = p.first, before = p.qty;
       const avg = p.qty > 0 ? p.cost / p.qty : 0;
       const costOut = avg * t.qty, proceeds = t.qty * t.price - t.fee;
-      p.qty -= t.qty; p.cost -= costOut; if (p.qty <= 1e-9) { p.qty = 0; p.cost = 0; }
+      p.qty -= t.qty; p.cost -= costOut; if (p.qty <= 1e-9) { p.qty = 0; p.cost = 0; p.first = null; }
       cash += proceeds;
-      realised.push({ t, avg, cost: costOut, proceeds, fee: t.fee, gain: proceeds - costOut });
+      const days = opened ? Math.round((new Date(t.date) - new Date(opened)) / 864e5) : 0;
+      realised.push({ t, avg, cost: costOut, proceeds, gross: t.qty * t.price, fee: t.fee, gain: proceeds - costOut, pct: costOut ? (proceeds - costOut) / costOut * 100 : 0, opened, days, heldBefore: before, left: p.qty });
     } else if (t.type === 'DIV') {
       const gross = t.qty * t.price, net = gross - t.wht;
       cash += net; divs.push({ t, gross, wht: t.wht, net });
@@ -253,7 +303,7 @@ function compute() {
     const avg = p.cost / p.qty;
     const ltp = pr.ltp || avg, prev = pr.prev || ltp;
     const v = p.qty * ltp;
-    holdings.push({ sym, name: nameOf(sym), sector: sectorOf(sym), qty: p.qty, avg, cost: p.cost, ltp, prev, priced: !!pr.ltp,
+    holdings.push({ sym, name: nameOf(sym), sector: sectorOf(sym), qty: p.qty, avg, cost: p.cost, ltp, prev, priced: !!pr.ltp, pdate: pr.date || '', auto: !!pr.auto, since: p.first,
       value: v, pl: v - p.cost, plPct: p.cost ? (v - p.cost) / p.cost * 100 : 0, day: (ltp - prev) * p.qty, dayPct: prev ? (ltp / prev - 1) * 100 : 0 });
     invested += p.cost; value += v; day += (ltp - prev) * p.qty; prevValue += prev * p.qty;
   }
@@ -331,7 +381,7 @@ function pageWelcome() {
     <ol>
       <li>Add a <b>Deposit</b> for the cash you put into your CDS / broker account.</li>
       <li>Add each <b>Buy</b> from your broker's contract notes (date, quantity, price, fees).</li>
-      <li>Open <b>Holdings</b> and type in today's prices from the CSE website.</li>
+      <li>Prices update <b>automatically</b> from the CSE after each trading day. Open <b>Holdings</b> to see your shares at today's and yesterday's close.</li>
       <li>Go to <b>Settings &amp; backup</b> and download a backup now and then.</li>
     </ol>
     <div class="row" style="gap:8px">
@@ -436,43 +486,111 @@ function txAmount(t) {
 
 function pageHoldings() {
   const c = compute();
+  const tabs = `<div class="seg no-print view-tabs" role="tablist" aria-label="Holdings view">
+    <button type="button" role="tab" data-action="hview" data-v="hand" aria-pressed="${U.hView !== 'sold'}" aria-selected="${U.hView !== 'sold'}">In my hand · ${c.holdings.length}</button>
+    <button type="button" role="tab" data-action="hview" data-v="sold" aria-pressed="${U.hView === 'sold'}" aria-selected="${U.hView === 'sold'}">Sold · ${c.realised.length}</button></div>`;
+  return U.hView === 'sold' ? pageSold(c, tabs) : pageInHand(c, tabs);
+}
+function priceNote(h) {
+  if (!h.priced) return '<div class="sub-line" style="color:var(--warn-ink)">no price yet</div>';
+  if (FEED && h.auto && h.pdate === FEED.tradeDate) return '';
+  return `<div class="sub-line">${h.auto ? 'CSE' : 'typed'} · ${esc(dLabel(h.pdate))}</div>`;
+}
+function pageInHand(c, tabs) {
   const sectors = ['All', ...new Set(c.holdings.map((h) => h.sector))];
   if (sectors.indexOf(U.hFilter) < 0) U.hFilter = 'All';
   let rows = c.holdings.filter((h) => U.hFilter === 'All' || h.sector === U.hFilter);
   const sorts = { value: (a, b) => b.value - a.value, gain: (a, b) => b.plPct - a.plPct, day: (a, b) => b.dayPct - a.dayPct, sym: (a, b) => a.sym.localeCompare(b.sym) };
   rows.sort(sorts[U.hSort]);
-  const tv = rows.reduce((a, r) => a + r.value, 0), tp = rows.reduce((a, r) => a + r.pl, 0), tc = tv - tp;
+  const tv = rows.reduce((a, r) => a + r.value, 0), tp = rows.reduce((a, r) => a + r.pl, 0), tc = tv - tp, td = rows.reduce((a, r) => a + r.day, 0);
   const best = c.holdings.slice().sort((a, b) => b.plPct - a.plPct)[0], worst = c.holdings.slice().sort((a, b) => a.plPct - b.plPct)[0];
   return `<div class="wrap">
-  ${head(`${c.holdings.length} stocks · cost basis uses weighted average price`, 'Holdings', `<button class="btn" data-action="toggle-paste">Paste prices</button>${addBtn}`)}
+  ${head(`${c.holdings.length} stocks in your hand · cost basis uses weighted average price`, 'Holdings', `<button class="btn" data-action="toggle-paste">Paste prices</button>${addBtn}`)}
+  ${tabs}
+  <div class="price-bar no-print"><span>${feedStatus()}</span><button class="btn sm" data-action="refresh-prices" ${FEEDST.loading ? 'disabled' : ''}>Check now</button></div>
   <section class="card stack no-print ${U.pasteOpen ? '' : 'hidden'}" aria-labelledby="paste-h">
     <h2 id="paste-h">Paste today's prices</h2>
-    <div class="muted" style="font-size:13px">One stock per line: symbol, last price, and optionally the previous close. For example <code>JKH 21.40 21.10</code> or <code>COMB.N0000, 128.00</code>.</div>
+    <div class="muted" style="font-size:13px">One stock per line: symbol, last price, and optionally the previous close. For example <code>JKH 21.40 21.10</code> or <code>COMB.N0000, 128.00</code>. Prices you type are kept until a newer CSE close arrives.</div>
     <textarea id="paste-box" rows="6" aria-label="Prices to paste"></textarea>
     <div class="row" style="gap:8px"><button class="btn primary" data-action="apply-paste">Update prices</button><button class="btn" data-action="toggle-paste">Cancel</button></div>
   </section>
+  ${c.holdings.length ? `<div class="kpis">
+    <div class="card kpi"><div class="label">Market value (today's close)</div><div class="value">LKR ${fmt(c.value)}</div><div class="sub">${fmt(c.holdings.length)} stocks · cost LKR ${fmt(c.invested)}</div></div>
+    <div class="card kpi"><div class="label">Unrealised profit / loss</div><div class="value ${cls(c.value - c.invested)}">${sg(c.value - c.invested)}</div><div class="sub ${cls(c.value - c.invested)}">${c.invested ? pct((c.value - c.invested) / c.invested * 100) : ''} on cost</div></div>
+    <div class="card kpi"><div class="label">Change since yesterday's close</div><div class="value ${cls(c.day)}">${sg(c.day)}</div><div class="sub ${cls(c.day)}">${c.holdings.length ? pct(c.dayPct, 2) : ''}</div></div>
+    <div class="card kpi"><div class="label">Cash in CDS / broker account</div><div class="value">LKR ${fmt(c.cash)}</div></div></div>` : ''}
   <div class="row no-print" style="justify-content:space-between;align-items:center;gap:12px">
     <div class="chips" role="group" aria-label="Filter by sector">${sectors.map((s) => `<button type="button" data-action="hfilter" data-v="${esc(s)}" aria-pressed="${U.hFilter === s}">${esc(s)}</button>`).join('')}</div>
     <label class="check" style="font-size:13px;color:var(--muted)">Sort by
       <select data-change="hsort" style="height:36px"><option value="value">Market value</option><option value="gain">Return %</option><option value="day">Today's change</option><option value="sym">Symbol</option></select></label>
   </div>
-  <section class="card" style="padding-top:4px" aria-label="Holdings table">
-    <div class="table-box"><table style="min-width:960px"><thead><tr>
-      <th class="l">Stock</th><th class="l">Sector</th><th>Qty</th><th>Avg cost</th><th>Last price (edit)</th><th>Today</th><th>Market value</th><th>Unrealised P/L</th><th style="width:110px">Weight</th></tr></thead><tbody>
-    ${rows.map((h) => `<tr><td class="l"><div class="sym">${esc(h.sym)}</div><div class="sub-line">${h.name ? esc(h.name) + ' ' : ''}<button class="link-btn no-print" data-action="edit-stock" data-sym="${esc(h.sym)}">${h.name ? 'Edit' : '+ Add company name'}</button></div></td><td class="l">${esc(h.sector)}</td>
-      <td>${fmt(h.qty)}</td><td>${fmt(h.avg, 2)}</td>
-      <td><label class="sr" for="p-${esc(h.sym)}">Last price for ${esc(h.sym)}</label><input class="cell" id="p-${esc(h.sym)}" type="number" step="0.01" min="0" value="${h.priced ? h.ltp.toFixed(2) : ''}" placeholder="${h.priced ? '' : 'enter'}" data-change="price" data-sym="${esc(h.sym)}"></td>
-      <td class="${cls(h.dayPct)}" style="font-weight:600">${h.dayPct ? (h.dayPct > 0 ? '▲ ' : '▼ ') + fmt(Math.abs(h.dayPct), 1) + '%' : '0.0%'}</td>
+  <section class="card" style="padding-top:4px" aria-label="Shares in your hand">
+    <div class="table-box"><table style="min-width:940px"><thead><tr>
+      <th class="l">Stock</th><th>Qty</th><th>Avg cost<div class="sub-line">total cost</div></th><th>Today's close</th><th>Yesterday's close</th><th>Change</th><th>Market value</th><th>Unrealised P/L</th><th style="width:100px">Weight</th></tr></thead><tbody>
+    ${rows.map((h) => `<tr><td class="l"><div class="sym">${esc(h.sym)}</div><div class="sub-line">${h.name ? esc(h.name) + ' ' : ''}<button class="link-btn no-print" data-action="edit-stock" data-sym="${esc(h.sym)}">${h.name ? 'Edit' : '+ Add company name'}</button></div><div class="sub-line">${esc(h.sector)}${h.since ? ` · since ${dLabel(h.since)}` : ''}</div></td>
+      <td>${fmt(h.qty)}</td><td>${fmt(h.avg, 2)}<div class="sub-line">${fmt(h.cost)}</div></td>
+      <td><label class="sr" for="p-${esc(h.sym)}">Today's close for ${esc(h.sym)}</label><input class="cell" id="p-${esc(h.sym)}" type="number" step="0.01" min="0" value="${h.priced ? h.ltp.toFixed(2) : ''}" placeholder="${h.priced ? '' : 'enter'}" data-change="price" data-sym="${esc(h.sym)}">${priceNote(h)}</td>
+      <td>${h.priced ? fmt(h.prev, 2) : '—'}</td>
+      <td class="${cls(h.ltp - h.prev)}" style="font-weight:600;white-space:nowrap">${h.priced ? `${h.ltp - h.prev ? (h.ltp > h.prev ? '▲ ' : '▼ ') : ''}${fmt(Math.abs(h.ltp - h.prev), 2)}<div style="font-size:12px">${pct(h.dayPct, 2)}</div>` : '—'}</td>
       <td><b>${fmt(h.value)}</b></td><td class="${cls(h.pl)}"><div style="font-weight:600">${sg(h.pl)}</div><div style="font-size:12px">${pct(h.plPct)}</div></td>
-      <td>${fmt(h.weight, 1)}%<div class="bar"><span style="width:${Math.min(100, h.weight * 5)}%"></span></div></td></tr>`).join('') || '<tr><td colspan="9" class="empty">No holdings yet. Add a buy on the Transactions page.</td></tr>'}
-    </tbody>${rows.length ? `<tfoot><tr><td class="l" colspan="6">Total · ${rows.length} stocks</td><td>${fmt(tv)}</td><td>${sg(tp)} (${tc ? pct(tp / tc * 100) : '—'})</td><td>${c.total ? fmt(tv / c.total * 100, 1) : 0}%</td></tr></tfoot>` : ''}</table></div>
+      <td>${fmt(h.weight, 1)}%<div class="bar"><span style="width:${Math.min(100, h.weight * 5)}%"></span></div></td></tr>`).join('') || '<tr><td colspan="10" class="empty">No shares in your hand. Add a buy on the Transactions page.</td></tr>'}
+    </tbody>${rows.length ? `<tfoot><tr><td class="l" colspan="2">Total · ${rows.length} stocks</td><td>${fmt(tc)}</td><td colspan="2"></td><td class="${cls(td)}">${sg(td)}</td><td>${fmt(tv)}</td><td class="${cls(tp)}">${sg(tp)} (${tc ? pct(tp / tc * 100) : '—'})</td><td>${c.total ? fmt(tv / c.total * 100, 1) : 0}%</td></tr></tfoot>` : ''}</table></div>
   </section>
-  ${c.holdings.length ? `<div class="kpis">
-    <div class="card kpi"><div class="label">Cash in CDS / broker account</div><div class="value">LKR ${fmt(c.cash)}</div></div>
-    <div class="card kpi"><div class="label">Best performer</div><div class="value">${esc(short(best.sym))} <span class="${cls(best.plPct)}" style="font-size:16px">${pct(best.plPct)}</span></div></div>
-    <div class="card kpi"><div class="label">Weakest performer</div><div class="value">${esc(short(worst.sym))} <span class="${cls(worst.plPct)}" style="font-size:16px">${pct(worst.plPct)}</span></div></div></div>` : ''}
+  ${c.holdings.length > 1 ? `<div class="kpis">
+    <div class="card kpi"><div class="label">Best performer</div><div class="value">${esc(short(best.sym))} <span class="${cls(best.plPct)}" style="font-size:16px">${pct(best.plPct)}</span></div><div class="sub">${esc(best.name)}</div></div>
+    <div class="card kpi"><div class="label">Weakest performer</div><div class="value">${esc(short(worst.sym))} <span class="${cls(worst.plPct)}" style="font-size:16px">${pct(worst.plPct)}</span></div><div class="sub">${esc(worst.name)}</div></div></div>` : ''}
   </div>`;
 }
+function pageSold(c, tabs) {
+  const years = [...new Set(c.realised.map((r) => yoaStart(r.t.date)))].sort((a, b) => b - a);
+  if (U.soldYear !== 'ALL' && !years.includes(+U.soldYear)) U.soldYear = 'ALL';
+  const syms = [...new Set(c.realised.map((r) => r.t.sym))].sort();
+  if (U.soldSym !== 'ALL' && !syms.includes(U.soldSym)) U.soldSym = 'ALL';
+  const inYear = (r) => U.soldYear === 'ALL' || yoaStart(r.t.date) === +U.soldYear;
+  const list = c.realised.filter((r) => inYear(r) && (U.soldSym === 'ALL' || r.t.sym === U.soldSym)).sort((a, b) => b.t.date.localeCompare(a.t.date) || b.t.created - a.t.created);
+  const sum = (f) => list.reduce((a, r) => a + f(r), 0);
+  const cost = sum((r) => r.cost), net = sum((r) => r.proceeds), gross = sum((r) => r.gross), fees = sum((r) => r.fee), gain = net - cost;
+  const wins = list.filter((r) => r.gain > 0).length, losses = list.filter((r) => r.gain < 0).length;
+  const best = list.slice().sort((a, b) => b.gain - a.gain)[0], worst = list.slice().sort((a, b) => a.gain - b.gain)[0];
+  const by = {};
+  list.forEach((r) => { const o = by[r.t.sym] || (by[r.t.sym] = { n: 0, q: 0, cost: 0, net: 0, fee: 0 }); o.n++; o.q += r.t.qty; o.cost += r.cost; o.net += r.proceeds; o.fee += r.fee; });
+  const stillHeld = (s) => (c.pos[s] || {}).qty || 0;
+  const scope = U.soldYear === 'ALL' ? 'all time' : 'tax year ' + yoaLabel(+U.soldYear);
+  return `<div class="wrap">
+  ${head(`Every sale, with what it cost you and what you made · ${scope}`, 'Holdings', `<button class="btn" data-action="report" data-v="sold">Export CSV</button>${addBtn}`)}
+  ${tabs}
+  ${c.realised.length ? `
+  <div class="row no-print" style="justify-content:space-between;align-items:center;gap:12px">
+    <div class="chips" role="group" aria-label="Tax year"><button type="button" data-action="soldyear" data-v="ALL" aria-pressed="${U.soldYear === 'ALL'}">All time</button>${years.map((y) => `<button type="button" data-action="soldyear" data-v="${y}" aria-pressed="${String(U.soldYear) === String(y)}">${yoaLabel(y)}</button>`).join('')}</div>
+    <label class="check" style="font-size:13px;color:var(--muted)">Stock
+      <select data-change="soldsym" style="height:36px"><option value="ALL">All stocks</option>${syms.map((s) => `<option value="${esc(s)}" ${U.soldSym === s ? 'selected' : ''}>${esc(short(s))} · ${esc(nameOf(s))}</option>`).join('')}</select></label>
+  </div>
+  <div class="kpis">
+    <div class="card kpi big"><div class="label">Realised profit / loss</div><div class="value ${cls(gain)}">${gain >= 0 ? '▲' : '▼'} LKR ${fmt(Math.abs(gain))} <span style="font-size:18px">${cost ? pct(gain / cost * 100) : ''}</span></div><div class="sub">You received LKR ${fmt(net)} (after LKR ${fmt(fees)} fees) for shares that cost LKR ${fmt(cost)}</div></div>
+    <div class="card kpi"><div class="label">Sales</div><div class="value">${list.length}</div><div class="sub"><span class="gain">${wins} at a profit</span> · <span class="loss">${losses} at a loss</span></div></div>
+    <div class="card kpi"><div class="label">Best sale</div><div class="value ${cls(best ? best.gain : 0)}">${best ? sg(best.gain) : '—'}</div><div class="sub">${best ? `${esc(short(best.t.sym))} · ${dLabel(best.t.date)}` : ''}</div></div>
+    <div class="card kpi"><div class="label">Worst sale</div><div class="value ${cls(worst ? worst.gain : 0)}">${worst ? sg(worst.gain) : '—'}</div><div class="sub">${worst ? `${esc(short(worst.t.sym))} · ${dLabel(worst.t.date)}` : ''}</div></div>
+  </div>
+  <section class="card" style="padding-top:4px" aria-labelledby="sold-h">
+    <div class="card-head" style="margin-top:12px"><h2 id="sold-h">Each sale · ${list.length}</h2><span class="eyebrow">Cost = weighted average buy price incl. buy fees × shares sold</span></div>
+    <div class="table-box"><table style="min-width:1320px"><thead><tr>
+      <th class="l">Sold on</th><th class="l">Stock</th><th>Qty sold</th><th class="l">Bought from</th><th>Held</th><th>Avg buy cost</th><th>Total cost</th><th>Sell price</th><th>Sale value</th><th>Sell fees</th><th>Net received</th><th>Profit / loss</th><th>Return</th><th>Shares left</th></tr></thead><tbody>
+    ${list.map((r) => `<tr><td class="l">${dLabel(r.t.date)}</td><td class="l">${symCell(r.t.sym)}${r.t.note ? `<div class="sub-line">${esc(r.t.note)}</div>` : ''}</td>
+      <td>${fmt(r.t.qty)}</td><td class="l muted">${r.opened ? dLabel(r.opened) : '—'}</td><td class="muted">${r.opened ? heldFor(r.days) : '—'}</td>
+      <td>${fmt(r.avg, 2)}</td><td>${fmt(r.cost, 2)}</td><td>${fmt(r.t.price, 2)}</td><td>${fmt(r.gross, 2)}</td><td>${fmt(r.fee, 2)}</td><td><b>${fmt(r.proceeds, 2)}</b></td>
+      <td class="${cls(r.gain)}" style="font-weight:700">${sg(r.gain, 2)}</td><td class="${cls(r.gain)}">${pct(r.pct)}</td><td>${r.left ? fmt(r.left) : '<span class="muted">sold all</span>'}</td></tr>`).join('') || '<tr><td colspan="14" class="empty">No sales match these filters.</td></tr>'}
+    </tbody>${list.length ? `<tfoot><tr><td class="l" colspan="2">Total · ${list.length} sales</td><td>${fmt(sum((r) => r.t.qty))}</td><td colspan="3"></td><td>${fmt(cost, 2)}</td><td></td><td>${fmt(gross, 2)}</td><td>${fmt(fees, 2)}</td><td>${fmt(net, 2)}</td><td class="${cls(gain)}">${sg(gain, 2)}</td><td class="${cls(gain)}">${cost ? pct(gain / cost * 100) : ''}</td><td></td></tr></tfoot>` : ''}</table></div>
+  </section>
+  <section class="card" style="padding-top:4px" aria-labelledby="soldby-h">
+    <div class="card-head" style="margin-top:12px"><h2 id="soldby-h">By stock</h2><span class="eyebrow">All sales of each stock added together</span></div>
+    <div class="table-box"><table style="min-width:860px"><thead><tr><th class="l">Stock</th><th>Sales</th><th>Shares sold</th><th>Total cost</th><th>Fees</th><th>Net received</th><th>Profit / loss</th><th>Return</th><th>Still holding</th></tr></thead><tbody>
+    ${Object.keys(by).sort((a, b) => (by[b].net - by[b].cost) - (by[a].net - by[a].cost)).map((s) => { const o = by[s], g = o.net - o.cost;
+      return `<tr><td class="l">${symCell(s)}</td><td>${o.n}</td><td>${fmt(o.q)}</td><td>${fmt(o.cost)}</td><td>${fmt(o.fee)}</td><td>${fmt(o.net)}</td><td class="${cls(g)}" style="font-weight:700">${sg(g)}</td><td class="${cls(g)}">${o.cost ? pct(g / o.cost * 100) : ''}</td><td>${stillHeld(s) ? fmt(stillHeld(s)) : '<span class="muted">none</span>'}</td></tr>`; }).join('')}
+    </tbody></table></div>
+  </section>` : '<section class="card"><div class="empty">You haven\'t sold any shares yet. When you record a sale on the Transactions page, its full details and profit or loss appear here.</div></section>'}
+  </div>`;
+}
+function heldFor(days) { if (days < 1) return 'same day'; if (days < 45) return days + (days === 1 ? ' day' : ' days'); const m = Math.round(days / 30.44); return m < 24 ? m + ' months' : (days / 365.25).toFixed(1) + ' years'; }
 
 function pageTransactions() {
   const T = U.txType, d = U.txDraft, c = compute();
@@ -862,7 +980,7 @@ function render(keepScroll) {
   document.title = { overview: 'Overview', holdings: 'Holdings', transactions: 'Transactions', dividends: 'Dividends', watchlist: 'Watchlist & alerts', reports: 'Reports & tax', settings: 'Settings' }[r] + ' · Stockbook';
   const sortSel = document.querySelector('[data-change="hsort"]'); if (sortSel) sortSel.value = U.hSort;
   if (r === 'transactions') updateTxSummary(false);
-  $('#nav-status').textContent = S.sample ? 'Showing sample data' : 'Prices you enter';
+  $('#nav-status').textContent = S.sample ? 'Showing sample data' : FEED ? 'CSE close · ' + dLabel(FEED.tradeDate) : 'Prices you enter';
   const us = $('#user-switch');
   if (us) us.innerHTML = USERS.list.map((u) => `<option value="${esc(u.id)}"${u.id === USERS.current ? ' selected' : ''}>${esc(u.name)}</option>`).join('') + '<option value="__new">+ New user…</option>';
   if (keepScroll) window.scrollTo(0, y);
@@ -883,7 +1001,7 @@ function createUser(name) {
   const u = { id: uid(), name, created: todayISO() }; USERS.list.push(u); saveUsers();
   switchUser(u.id, `User ${name} created. You're now using their (empty) portfolio.`); return true;
 }
-window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); if (['overview', 'holdings'].includes(route())) refreshFeed(); });
 
 /* ---------- actions ---------- */
 function setPrice(sym, v) {
@@ -953,6 +1071,9 @@ const ACTIONS = {
     const s = prompt('Sector for ' + sym + ' (e.g. ' + SECTORS.slice(0, 4).join(', ') + '):', cur.sector && cur.sector !== 'Other' ? cur.sector : b.sector || cur.sector || 'Other'); if (s === null) return;
     const sec = SECTORS.find((x) => x.toLowerCase() === s.trim().toLowerCase()) || s.trim() || 'Other';
     S.stocks[sym] = { name: formatName(n), sector: sec }; save('Saved ' + short(sym) + ' details'); render(true); },
+  'refresh-prices': () => refreshFeed(true),
+  hview: (el) => { U.hView = el.dataset.v; render(true); },
+  soldyear: (el) => { U.soldYear = el.dataset.v; render(true); },
   'switch-user': (el) => switchUser(el.dataset.id),
   'rename-user': (el) => { const u = USERS.list.find((x) => x.id === el.dataset.id); if (!u) return;
     const n = cleanName(prompt('New name for this user:', u.name)); if (!n || n === u.name) return;
@@ -972,6 +1093,7 @@ const CHANGES = {
       if (!n || !createUser(n)) el.value = USERS.current; return; }
     if (el.value !== USERS.current) switchUser(el.value); },
   hsort: (el) => { U.hSort = el.value; render(true); },
+  soldsym: (el) => { U.soldSym = el.value; render(true); },
   price: (el) => { setPrice(el.dataset.sym, num(el.value)); save(`Price saved for ${short(el.dataset.sym)}`); render(true); },
   txfilter: (el) => { U.txFilter = el.value; render(true); },
   txsearch: (el) => { U.txSearch = el.value.trim(); render(true); },
@@ -1059,6 +1181,12 @@ function exportReport(kind) {
     rows.push(['Total', '', '', '', '', '', c.invested.toFixed(2), c.total.toFixed(2), (c.value - c.invested).toFixed(2)]);
     return download(`stockbook-holdings-${todayISO()}.csv`, csv(rows), 'text/csv');
   }
+  if (kind === 'sold') {
+    const rows = [['Sold on', 'Symbol', 'Company', 'Qty sold', 'Position opened', 'Days held', 'Avg buy cost per share', 'Total cost', 'Sell price', 'Sale value', 'Sell fees', 'Net received', 'Profit / loss', 'Return %', 'Shares left', 'Note']];
+    c.realised.filter((r) => (U.soldYear === 'ALL' || yoaStart(r.t.date) === +U.soldYear) && (U.soldSym === 'ALL' || r.t.sym === U.soldSym)).sort((a, b) => a.t.date.localeCompare(b.t.date))
+      .forEach((r) => rows.push([r.t.date, r.t.sym, nameOf(r.t.sym), r.t.qty, r.opened || '', r.opened ? r.days : '', r.avg.toFixed(4), r.cost.toFixed(2), r.t.price, r.gross.toFixed(2), r.fee.toFixed(2), r.proceeds.toFixed(2), r.gain.toFixed(2), r.pct.toFixed(2), r.left, r.t.note]));
+    return download(`stockbook-sold-shares-${U.soldYear === 'ALL' ? 'all' : yoaLabel(+U.soldYear).replace('/', '-')}.csv`, csv(rows), 'text/csv');
+  }
   if (kind === 'cg') {
     const rows = [['Sell date', 'Symbol', 'Quantity', 'Sell price', 'Sell fees', 'Average cost per share', 'Cost', 'Proceeds', 'Gain / loss']];
     c.realised.filter((r) => inY(r.t.date)).forEach((r) => rows.push([r.t.date, r.t.sym, r.t.qty, r.t.price, r.fee.toFixed(2), r.avg.toFixed(4), r.cost.toFixed(2), r.proceeds.toFixed(2), r.gain.toFixed(2)]));
@@ -1078,7 +1206,10 @@ function exportReport(kind) {
 
 applyTheme(getTheme());
 if (S.txns.length && !S.snapshots.some((s) => s.date === todayISO())) save();
+if (applyFeed()) save(); // use the last downloaded prices straight away
 render();
+refreshFeed(); // then check for newer ones
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshFeed(); });
 
 // Offline support + "install on phone". Only works when served over https (or localhost), not from a file.
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {

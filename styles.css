@@ -196,3 +196,12 @@ form.editing{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 th.act,td.act{position:sticky;right:0;background:var(--surface);padding-left:10px!important;box-shadow:-8px 0 8px -8px rgba(15,23,42,.18)}
 tr.row-editing td.act{background:var(--accent-l)}
 tr.row-locked td.act{background:var(--line)}
+
+/* holdings: in hand / sold tabs and the price status bar */
+.view-tabs{align-self:flex-start}
+.view-tabs button{min-width:150px;height:40px;font-size:14px}
+.price-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:10px;border:1px solid var(--border);background:var(--surface);font-size:13px;color:var(--muted)}
+.price-bar b{color:var(--ink)}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;vertical-align:-2px;margin-right:4px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (max-width:640px){.view-tabs{align-self:stretch;display:grid!important;grid-template-columns:1fr 1fr}.view-tabs button{min-width:0}}
