@@ -42,6 +42,155 @@ function KEY() { return keyFor(USERS.current); }
 function curUser() { return USERS.list.find((x) => x.id === USERS.current); }
 function saveUsers() { try { localStorage.setItem(USERS_KEY, JSON.stringify(USERS)); } catch (e) { /* ignore */ } }
 
+/* ---------- sign-in: username + password for each user; the first user ('main') is the admin ---------- */
+// Passwords are never stored: only a salted, repeatedly hashed (SHA-256) fingerprint of them is kept on this device.
+const SESSION_KEY = 'stockbook.session', IDLE_MS = 30 * 60 * 1000, PW_ITER = 8000;
+USERS.list.forEach((u) => { if (!u.role) u.role = u.id === 'main' ? 'admin' : 'user'; });
+if (!USERS.list.some((u) => u.role === 'admin')) USERS.list[0].role = 'admin';
+function sha256(msg) {
+  const K = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2];
+  const b = Array.from(new TextEncoder().encode(msg)), l = b.length * 8;
+  b.push(0x80); while (b.length % 64 !== 56) b.push(0);
+  for (let i = 7; i >= 0; i--) b.push(i > 3 ? 0 : (l >>> (i * 8)) & 255);
+  const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19], w = new Array(64);
+  const r = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let o = 0; o < b.length; o += 64) {
+    for (let i = 0; i < 16; i++) w[i] = (b[o + i * 4] << 24) | (b[o + i * 4 + 1] << 16) | (b[o + i * 4 + 2] << 8) | b[o + i * 4 + 3];
+    for (let i = 16; i < 64; i++) { const s0 = r(w[i - 15], 7) ^ r(w[i - 15], 18) ^ (w[i - 15] >>> 3), s1 = r(w[i - 2], 17) ^ r(w[i - 2], 19) ^ (w[i - 2] >>> 10); w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0; }
+    let [a, bb, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + (r(e, 6) ^ r(e, 11) ^ r(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0, t2 = ((r(a, 2) ^ r(a, 13) ^ r(a, 22)) + ((a & bb) ^ (a & c) ^ (bb & c))) | 0;
+      h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = bb; bb = a; a = (t1 + t2) | 0;
+    }
+    H[0] = (H[0] + a) | 0; H[1] = (H[1] + bb) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0; H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+  }
+  return H.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
+}
+function randHex(n) { const a = new Uint8Array(n); crypto.getRandomValues(a); return Array.from(a, (x) => x.toString(16).padStart(2, '0')).join(''); }
+function pwHash(pw, salt, iter) { let h = sha256(salt + ':' + pw); for (let i = 1; i < iter; i++) h = sha256(h + salt); return h; }
+function makePw(pw) { const salt = randHex(16); return { salt, iter: PW_ITER, hash: pwHash(pw, salt, PW_ITER) }; }
+function checkPw(rec, pw) { return !!(rec && rec.hash && pwHash(pw, rec.salt, rec.iter || PW_ITER) === rec.hash); }
+function normUser(v) { return String(v || '').trim().toLowerCase(); }
+function badUsername(v, except) {
+  const n = normUser(v);
+  if (!/^[a-z0-9._-]{3,20}$/.test(n)) return 'A username needs 3 to 20 letters or numbers (dots, dashes and underscores are fine, no spaces).';
+  if (USERS.list.some((u) => u !== except && normUser(u.username) === n)) return `The username "${n}" is already taken.`;
+  return '';
+}
+function badPassword(p, p2) {
+  if (String(p || '').length < 6) return 'Use a password of at least 6 characters.';
+  if (p2 !== undefined && p !== p2) return "The two passwords don't match.";
+  return '';
+}
+let SESSION = null; // id of the signed-in user
+const AUTH = { view: 'login', error: '', info: '', code: '' };
+function me() { return USERS.list.find((u) => u.id === SESSION) || null; }
+function isAdmin() { const m = me(); return !!m && m.role === 'admin'; }
+function authed() { return !!me(); }
+function needsSetup() { return !USERS.list.some((u) => u.role === 'admin' && u.pw && u.username); }
+function touchSession() { if (!SESSION) return; try { sessionStorage.setItem(SESSION_KEY, JSON.stringify({ uid: SESSION, t: Date.now() })); } catch (e) { /* ignore */ } }
+function startSession(uid, msg) {
+  SESSION = uid; touchSession(); AUTH.error = ''; AUTH.info = '';
+  USERS.current = uid; saveUsers(); S = load();
+  Object.assign(U, { hFilter: 'All', txType: 'BUY', txDraft: {}, editId: null, txFilter: 'ALL', txSearch: '', divYear: null, yoa: null, pasteOpen: false, hView: 'hand', soldYear: 'ALL', soldSym: 'ALL' });
+  if (S.txns.length && !S.snapshots.some((s) => s.date === todayISO())) save();
+  if (applyFeed()) save();
+  location.hash = '#/overview'; render(); window.scrollTo(0, 0);
+  if (msg) toast(msg);
+  refreshFeed();
+}
+function logout(msg) {
+  SESSION = null; try { sessionStorage.removeItem(SESSION_KEY); } catch (e) { /* ignore */ }
+  S = blankState(); AUTH.view = 'login'; AUTH.error = ''; AUTH.info = msg || 'You have signed out.';
+  render(); window.scrollTo(0, 0);
+}
+// Resume the session after a page reload in the same tab (closing the tab or browser signs you out).
+(() => { try { const s = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null');
+  if (s && USERS.list.some((u) => u.id === s.uid && u.pw) && Date.now() - s.t < IDLE_MS) SESSION = s.uid;
+  else sessionStorage.removeItem(SESSION_KEY); } catch (e) { /* ignore */ } })();
+if (SESSION && me().role !== 'admin') USERS.current = SESSION;
+// Too many wrong passwords: make the next try wait a little.
+function lockWait() { try { const l = JSON.parse(localStorage.getItem('stockbook.lockout') || '{}'); return l.until && l.until > Date.now() ? Math.ceil((l.until - Date.now()) / 1000) : 0; } catch (e) { return 0; } }
+function noteFail() { try { const l = JSON.parse(localStorage.getItem('stockbook.lockout') || '{}'); l.n = (l.n || 0) + 1;
+  if (l.n >= 5) { l.until = Date.now() + 30000 * Math.pow(2, Math.min(l.n - 5, 5)); } localStorage.setItem('stockbook.lockout', JSON.stringify(l)); } catch (e) { /* ignore */ } }
+function clearFails() { try { localStorage.removeItem('stockbook.lockout'); } catch (e) { /* ignore */ } }
+function recoveryCode() { const c = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', a = new Uint8Array(12); crypto.getRandomValues(a); const s = Array.from(a, (x) => c[x % c.length]).join(''); return s.slice(0, 4) + '-' + s.slice(4, 8) + '-' + s.slice(8); }
+function normCode(v) { return String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+
+function authShell(inner) {
+  return `<div class="auth-wrap"><div class="auth-card card stack">
+    <div class="auth-brand"><svg width="34" height="34" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#0F766E"/><path d="M7 19l5-5 4 3 6-7" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Stockbook</div>
+    ${AUTH.error ? `<div class="auth-msg err" role="alert">${esc(AUTH.error)}</div>` : ''}${AUTH.info ? `<div class="auth-msg" role="status">${esc(AUTH.info)}</div>` : ''}
+    ${inner}</div></div>`;
+}
+function authPage() {
+  if (AUTH.view === 'code') return authShell(`<h1>Save your recovery code</h1>
+    <p class="muted">If you ever forget the admin password, this code lets you set a new one. Write it down and keep it somewhere safe. It is shown only now.</p>
+    <div class="recovery-code" aria-label="Recovery code">${esc(AUTH.code)}</div>
+    <button class="btn primary" data-action="auth-continue">I've saved it, continue</button>`);
+  if (needsSetup()) {
+    const m = USERS.list.find((u) => u.role === 'admin');
+    return authShell(`<h1>Create your admin account</h1>
+    <p class="muted">Stockbook now asks for a username and password. You are the <b>admin</b>: you can open every user's portfolio, create users and set their passwords, and change anything. Your existing data stays as it is.</p>
+    <form data-submit="setup" class="stack" autocomplete="off">
+      <label class="field">Your name<input name="name" maxlength="40" value="${esc(m.name === 'My portfolio' ? '' : m.name)}" placeholder="e.g. Ujith" required></label>
+      <label class="field">Username<input name="username" maxlength="20" autocapitalize="none" autocomplete="username" spellcheck="false" placeholder="e.g. ujith" required></label>
+      <label class="field">Password<input name="pw" type="password" autocomplete="new-password" required minlength="6"><small>At least 6 characters.</small></label>
+      <label class="field">Type the password again<input name="pw2" type="password" autocomplete="new-password" required></label>
+      <button class="btn primary" type="submit">Create admin account</button>
+    </form>`);
+  }
+  if (AUTH.view === 'recover') return authShell(`<h1>Reset the admin password</h1>
+    <p class="muted">Enter the recovery code you saved when the admin account was created. Other users who forget their password: ask the admin to set a new one.</p>
+    <form data-submit="recover" class="stack" autocomplete="off">
+      <label class="field">Recovery code<input name="code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX" required></label>
+      <label class="field">New admin password<input name="pw" type="password" autocomplete="new-password" required minlength="6"></label>
+      <label class="field">Type it again<input name="pw2" type="password" autocomplete="new-password" required></label>
+      <button class="btn primary" type="submit">Set new password</button>
+      <button type="button" class="link-btn" data-action="auth-view" data-v="login">Back to sign in</button>
+    </form>`);
+  const wait = lockWait(); if (wait) { clearTimeout(AUTH.timer); AUTH.timer = setTimeout(() => { if (!authed()) render(); }, wait * 1000 + 200); }
+  return authShell(`<h1>Sign in</h1>
+    <form data-submit="login" class="stack">
+      <label class="field">Username<input name="username" maxlength="20" autocapitalize="none" autocomplete="username" spellcheck="false" required autofocus></label>
+      <label class="field">Password<input name="pw" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary" type="submit" ${wait ? 'disabled' : ''}>${wait ? `Too many tries · wait ${wait}s` : 'Sign in'}</button>
+      <button type="button" class="link-btn" data-action="auth-view" data-v="recover">Forgot the admin password?</button>
+    </form>
+    <p class="muted" style="font-size:12px;margin:0">Forgot your password? Ask the admin to set a new one.</p>`);
+}
+const AUTH_SUBMITS = {
+  setup: (f) => { const d = Object.fromEntries(new FormData(f)), m = USERS.list.find((u) => u.role === 'admin');
+    const err = (!cleanName(d.name) && 'Type your name.') || badUsername(d.username, m) || badPassword(d.pw, d.pw2);
+    if (err) { AUTH.error = err; return render(); }
+    m.name = cleanName(d.name); m.username = normUser(d.username); m.pw = makePw(d.pw);
+    const code = recoveryCode(); USERS.recovery = makePw(normCode(code)); saveUsers();
+    AUTH.error = ''; AUTH.info = ''; AUTH.code = code; AUTH.view = 'code'; AUTH.pending = m.id; render(); },
+  login: (f) => { if (lockWait()) return render(); const d = Object.fromEntries(new FormData(f));
+    const u = USERS.list.find((x) => x.username && normUser(x.username) === normUser(d.username));
+    if (u && !u.pw) { AUTH.error = `${u.name} has no password yet. Ask the admin to set one.`; return render(); }
+    if (!u || !checkPw(u.pw, d.pw)) { noteFail(); AUTH.error = 'Wrong username or password.'; AUTH.info = ''; render(); const i = document.querySelector('[name=username]'); if (i) i.value = d.username || ''; return; }
+    clearFails(); startSession(u.id, `Welcome, ${u.name}`); },
+  recover: (f) => { if (lockWait()) { AUTH.error = `Too many tries. Wait ${lockWait()} seconds.`; return render(); }
+    const d = Object.fromEntries(new FormData(f)), m = USERS.list.find((u) => u.role === 'admin');
+    if (!USERS.recovery || !checkPw(USERS.recovery, normCode(d.code))) { noteFail(); AUTH.error = "That recovery code isn't right."; return render(); }
+    const err = badPassword(d.pw, d.pw2); if (err) { AUTH.error = err; return render(); }
+    clearFails(); m.pw = makePw(d.pw); saveUsers(); startSession(m.id, 'Admin password changed'); }
+};
+const AUTH_ACTIONS = {
+  'auth-view': (el) => { AUTH.view = el.dataset.v; AUTH.error = ''; AUTH.info = ''; render(); },
+  'auth-continue': () => { const id = AUTH.pending; AUTH.code = ''; AUTH.view = 'login'; AUTH.pending = null; startSession(id, 'Admin account created'); }
+};
+// Sign out automatically after 30 minutes without use.
+let lastTouch = 0;
+['click', 'keydown', 'touchstart'].forEach((ev) => document.addEventListener(ev, () => { if (SESSION && Date.now() - lastTouch > 15000) { lastTouch = Date.now(); touchSession(); } }, { passive: true }));
+function idleCheck() { if (!SESSION) return; try { const s = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null'); if (s && Date.now() - s.t > IDLE_MS) logout('Signed out after 30 minutes without use.'); } catch (e) { /* ignore */ } }
+setInterval(idleCheck, 60000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') idleCheck(); });
+
 /* ---------- appearance ---------- */
 function getTheme() { try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'; } catch (e) { return 'light'; } }
 function applyTheme(t) { if (t === 'dark') document.documentElement.dataset.theme = 'dark'; else delete document.documentElement.dataset.theme; }
@@ -144,6 +293,7 @@ function applyFeed() {
   return n;
 }
 async function refreshFeed(force) {
+  if (!authed()) return;
   if (FEEDST.loading || (!force && Date.now() - FEEDST.checked < 15 * 60 * 1000)) return;
   FEEDST.loading = true; FEEDST.error = ''; if (force) render(true);
   const urls = /^https?:$/.test(location.protocol) ? ['prices.json', FEED_REMOTE] : [FEED_REMOTE];
@@ -643,7 +793,7 @@ const pencilIcon = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden=
 const lockIcon = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2.5" y="6" width="9" height="6.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 6V4.5a2.5 2.5 0 015 0V6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
 function txActions(t) {
   const what = `${TYPES[t.type].toLowerCase()}${t.sym ? ' of ' + short(t.sym) : ''} on ${dLabel(t.date)}`;
-  if (t.locked) return `<span class="lock-tag" title="Locked${t.lockedAt ? ' on ' + dLabel(t.lockedAt) : ''}: can't be edited or deleted">${lockIcon} Locked</span>`;
+  if (t.locked) return `<div class="tx-actions"><span class="lock-tag" title="Locked${t.lockedAt ? ' on ' + dLabel(t.lockedAt) : ''}: can't be edited or deleted">${lockIcon} Locked</span>${isAdmin() ? `<button class="btn sm" data-action="unlock-tx" data-id="${t.id}" aria-label="Unlock this ${what}" title="Admin: unlock so it can be changed">Unlock</button>` : ''}</div>`;
   return `<div class="tx-actions">
     <button class="icon-btn act-edit" data-action="edit-tx" data-id="${t.id}" aria-label="Edit this ${what}" title="Edit">${pencilIcon}</button>
     <button class="icon-btn act-lock" data-action="lock-tx" data-id="${t.id}" aria-label="Lock this ${what}" title="Lock (permanent)">${lockIcon}</button>
@@ -875,15 +1025,36 @@ function pageReports() {
 function pageSettings() {
   const st = S.settings, theme = getTheme(), me = curUser();
   const last = (() => { try { return localStorage.getItem(KEY() + '.lastBackup'); } catch (e) { return null; } })();
+  const acct = USERS.list.find((u) => u.id === SESSION), admin = isAdmin(); // (`me` here is the portfolio being viewed)
   const userRows = USERS.list.map((u) => {
-    const cur = u.id === USERS.current;
+    const cur = u.id === USERS.current, self = u.id === acct.id;
     return `<div class="list-row" style="flex-wrap:wrap">
       <span class="avatar" aria-hidden="true">${esc(initials(u.name))}</span>
-      <div class="grow" style="flex:1 1 180px"><div class="sym">${esc(u.name)}${cur ? ' <span class="badge b-buy">Using now</span>' : ''}</div><div class="sub-line">Created ${u.created ? dLabel(u.created) : '-'}</div></div>
-      <div class="row" style="gap:8px">${cur ? '' : `<button class="btn sm primary" data-action="switch-user" data-id="${esc(u.id)}">Switch to</button>`}
+      <div class="grow" style="flex:1 1 200px"><div class="sym">${esc(u.name)} ${u.role === 'admin' ? '<span class="badge b-admin">Admin</span>' : ''}${cur ? ' <span class="badge b-buy">Viewing now</span>' : ''}</div>
+        <div class="sub-line">${u.username ? 'Username <b>' + esc(u.username) + '</b>' : '<span style="color:var(--warn-ink)">No username yet</span>'} · ${u.pw ? 'password set' : '<span style="color:var(--warn-ink)">no password, can\'t sign in</span>'} · created ${u.created ? dLabel(u.created) : '-'}</div></div>
+      <div class="row" style="gap:8px;flex-wrap:wrap">${cur ? '' : `<button class="btn sm primary" data-action="switch-user" data-id="${esc(u.id)}">Open portfolio</button>`}
         <button class="btn sm" data-action="rename-user" data-id="${esc(u.id)}">Rename</button>
-        ${cur || USERS.list.length < 2 ? '' : `<button class="btn sm danger" data-action="del-user" data-id="${esc(u.id)}">Delete</button>`}</div></div>`;
+        <button class="btn sm" data-action="set-username" data-id="${esc(u.id)}">Username</button>
+        ${self ? '' : `<button class="btn sm" data-action="pw-form" data-id="${esc(u.id)}">${u.pw ? 'Reset password' : 'Set password'}</button>`}
+        ${self || cur ? '' : `<button class="btn sm danger" data-action="del-user" data-id="${esc(u.id)}">Delete</button>`}</div>
+      ${U.pwFor === u.id ? `<form data-submit="setpw" class="row pw-row" autocomplete="off" aria-label="New password for ${esc(u.name)}"><input type="hidden" name="id" value="${esc(u.id)}">
+        <label class="field" style="flex:1 1 160px">New password for ${esc(u.name)}<input name="pw" type="password" autocomplete="new-password" minlength="6" required></label>
+        <label class="field" style="flex:1 1 160px">Type it again<input name="pw2" type="password" autocomplete="new-password" required></label>
+        <button class="btn primary" type="submit">Save password</button><button class="btn" type="button" data-action="pw-form" data-id="">Cancel</button></form>` : ''}</div>`;
   }).join('');
+  const myAccount = `<section class="card stack" style="max-width:760px" aria-labelledby="ac-h">
+    <h2 id="ac-h">My account</h2>
+    <div class="list-row"><span class="avatar" aria-hidden="true">${esc(initials(acct.name))}</span><div class="grow"><div class="sym">${esc(acct.name)} ${admin ? '<span class="badge b-admin">Admin</span>' : ''}</div><div class="sub-line">Signed in as <b>${esc(acct.username)}</b>${admin ? ' · full access to every user and setting' : ''}</div></div>
+      <button class="btn" data-action="logout">Sign out</button></div>
+    <form data-submit="mypw" class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap" autocomplete="off" aria-label="Change my password">
+      <label class="field" style="flex:1 1 150px">Current password<input name="old" type="password" autocomplete="current-password" required></label>
+      <label class="field" style="flex:1 1 150px">New password<input name="pw" type="password" autocomplete="new-password" minlength="6" required></label>
+      <label class="field" style="flex:1 1 150px">Type it again<input name="pw2" type="password" autocomplete="new-password" required></label>
+      <button class="btn primary" type="submit">Change password</button>
+    </form>
+    ${admin ? `<div class="row" style="gap:8px;align-items:center;flex-wrap:wrap"><span class="muted" style="font-size:13px;flex:1 1 260px">Lost your recovery code? Make a new one (the old one stops working).</span><button class="btn sm" data-action="new-recovery">New recovery code</button></div>` : ''}
+    <div class="muted" style="font-size:12px">Stockbook signs you out when you close the browser or after 30 minutes without use. Passwords keep other people using this device out of your portfolio. They don't encrypt the data, so a technically skilled person with access to this computer could still read it.</div>
+  </section>`;
   return `<div class="wrap">
   ${head('Defaults, users, appearance and backups', 'Settings &amp; backup')}
   <section class="card stack" style="max-width:760px" aria-labelledby="ap-h">
@@ -894,15 +1065,21 @@ function pageSettings() {
     </div>
     <div class="muted" style="font-size:13px">Applies on this device, for every user. Gains stay green and losses red in both.</div>
   </section>
-  <section class="card stack" style="max-width:760px" aria-labelledby="us-h">
-    <h2 id="us-h">Users</h2>
-    <div class="muted" style="font-size:13px">Each user has a completely separate portfolio, watchlist, alerts and backups on this device. Switch users here or from the menu at the top. There is no password: anyone using this device can open any user.</div>
+  ${myAccount}
+  ${admin ? `<section class="card stack" style="max-width:760px" aria-labelledby="us-h">
+    <h2 id="us-h">Users <span class="muted" style="font-size:13px;font-weight:500">· admin only</span></h2>
+    <div class="muted" style="font-size:13px">Each user has a separate portfolio and signs in with their own username and password. They see only their own portfolio. As admin you can open any user's portfolio and change anything in it, and you can rename users, set their usernames, reset their passwords and delete them.</div>
     <div>${userRows}</div>
-    <form data-submit="newuser" class="row" style="gap:8px;align-items:flex-end" aria-label="Create a user">
-      <label class="field" style="flex:1 1 220px">Create a new user<input name="name" maxlength="40" placeholder="e.g. Amma, Joint account" required></label>
-      <button class="btn primary" type="submit">Create user</button>
+    <form data-submit="newuser" class="stack" autocomplete="off" aria-label="Create a user">
+      <h3 style="margin:8px 0 0;font-size:15px">Create a new user</h3>
+      <div class="form-grid">
+        <label class="field">Name<input name="name" maxlength="40" placeholder="e.g. Amma, Joint account" required></label>
+        <label class="field">Username<input name="username" maxlength="20" autocapitalize="none" spellcheck="false" placeholder="e.g. amma" required></label>
+        <label class="field">Password<input name="pw" type="password" autocomplete="new-password" minlength="6" required><small>At least 6 characters. Tell it to the user.</small></label>
+      </div>
+      <div><button class="btn primary" type="submit">Create user</button></div>
     </form>
-  </section>
+  </section>` : ''}
   <form class="card stack" data-submit="settings" style="max-width:760px" aria-labelledby="def-h">
     <h2 id="def-h">Defaults <span class="muted" style="font-size:13px;font-weight:500">· ${esc(me.name)}</span></h2>
     <div class="form-grid">
@@ -974,6 +1151,8 @@ function sampleState() {
 const PAGES = { overview: pageOverview, holdings: pageHoldings, transactions: pageTransactions, dividends: pageDividends, watchlist: pageWatchlist, reports: pageReports, settings: pageSettings };
 function route() { const r = (location.hash.replace(/^#\/?/, '') || 'overview').split('?')[0]; return PAGES[r] ? r : 'overview'; }
 function render(keepScroll) {
+  document.body.classList.toggle('signed-out', !authed());
+  if (!authed()) { $('#app').innerHTML = authPage(); document.title = 'Sign in · Stockbook'; const a = document.querySelector('.auth-card input'); if (a && !('ontouchstart' in window)) a.focus(); return; }
   const r = route(), y = window.scrollY;
   $('#app').innerHTML = PAGES[r]();
   document.querySelectorAll('.nav-links a').forEach((a) => a.classList.toggle('active', a.dataset.route === r));
@@ -982,7 +1161,11 @@ function render(keepScroll) {
   if (r === 'transactions') updateTxSummary(false);
   $('#nav-status').textContent = S.sample ? 'Showing sample data' : FEED ? 'CSE close · ' + dLabel(FEED.tradeDate) : 'Prices you enter';
   const us = $('#user-switch');
-  if (us) us.innerHTML = USERS.list.map((u) => `<option value="${esc(u.id)}"${u.id === USERS.current ? ' selected' : ''}>${esc(u.name)}</option>`).join('') + '<option value="__new">+ New user…</option>';
+  if (us) {
+    const list = isAdmin() ? USERS.list : USERS.list.filter((u) => u.id === SESSION);
+    us.innerHTML = list.map((u) => `<option value="${esc(u.id)}"${u.id === USERS.current ? ' selected' : ''}>${esc(u.name)}${u.role === 'admin' ? ' (admin)' : ''}</option>`).join('') + (isAdmin() ? '<option value="__new">+ New user…</option>' : '');
+    us.disabled = !isAdmin(); us.title = isAdmin() ? 'Open a user\'s portfolio' : 'Signed in as ' + me().username;
+  }
   if (keepScroll) window.scrollTo(0, y);
 }
 function switchUser(id, msg) {
@@ -995,11 +1178,12 @@ function switchUser(id, msg) {
   render(); window.scrollTo(0, 0);
 }
 function cleanName(v) { return String(v || '').replace(/\s+/g, ' ').trim().slice(0, 40); }
-function createUser(name) {
+function createUser(name, username, pw) {
   name = cleanName(name); if (!name) { toast('Type a name for the new user.'); return false; }
   if (USERS.list.some((u) => u.name.toLowerCase() === name.toLowerCase())) { toast(`There is already a user called ${name}.`); return false; }
-  const u = { id: uid(), name, created: todayISO() }; USERS.list.push(u); saveUsers();
-  switchUser(u.id, `User ${name} created. You're now using their (empty) portfolio.`); return true;
+  const err = badUsername(username) || badPassword(pw); if (err) { toast(err); return false; }
+  const u = { id: uid(), name, username: normUser(username), pw: makePw(pw), role: 'user', created: todayISO() }; USERS.list.push(u); saveUsers();
+  render(true); toast(`User ${name} created. They sign in with the username "${u.username}".`); return true;
 }
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); if (['overview', 'holdings'].includes(route())) refreshFeed(); });
 
@@ -1045,7 +1229,7 @@ const ACTIONS = {
     render(true); const f = $('#tx-form'); if (f) { f.scrollIntoView({ behavior: 'smooth', block: 'start' }); } },
   'cancel-edit': () => { U.editId = null; U.txDraft = {}; render(true); toast('Edit cancelled. Nothing was changed.'); },
   'lock-tx': (el) => { const t = S.txns.find((x) => x.id === el.dataset.id); if (!t || t.locked) return;
-    if (!confirm(`Lock this ${TYPES[t.type].toLowerCase()}${t.sym ? ' of ' + t.sym : ''} on ${dLabel(t.date)}?\n\nOnce locked it can never be edited or deleted, and it can't be unlocked. Check the figures first.`)) return;
+    if (!confirm(`Lock this ${TYPES[t.type].toLowerCase()}${t.sym ? ' of ' + t.sym : ''} on ${dLabel(t.date)}?\n\nOnce locked it can't be edited or deleted. Only the admin can unlock it. Check the figures first.`)) return;
     t.locked = true; t.lockedAt = todayISO(); if (U.editId === t.id) { U.editId = null; U.txDraft = {}; }
     save('Transaction locked'); render(true); },
   'del-watch': (el) => { S.watch = S.watch.filter((w) => w.sym !== el.dataset.sym); save('Removed from watchlist'); render(true); },
@@ -1079,18 +1263,34 @@ const ACTIONS = {
     const n = cleanName(prompt('New name for this user:', u.name)); if (!n || n === u.name) return;
     if (USERS.list.some((x) => x !== u && x.name.toLowerCase() === n.toLowerCase())) return toast(`There is already a user called ${n}.`);
     u.name = n; saveUsers(); render(true); toast('User renamed'); },
-  'del-user': (el) => { const u = USERS.list.find((x) => x.id === el.dataset.id); if (!u || u.id === USERS.current) return;
+  'set-username': (el) => { const u = USERS.list.find((x) => x.id === el.dataset.id); if (!u) return;
+    const n = prompt(`Username for ${u.name} (3 to 20 letters or numbers, no spaces):`, u.username || ''); if (n === null || normUser(n) === u.username) return;
+    const err = badUsername(n, u); if (err) return toast(err);
+    u.username = normUser(n); saveUsers(); render(true); toast(`${u.name} now signs in as "${u.username}"`); },
+  'pw-form': (el) => { U.pwFor = el.dataset.id || null; render(true); const i = document.querySelector('.pw-row input[name=pw]'); if (i) i.focus(); },
+  'unlock-tx': (el) => { const t = S.txns.find((x) => x.id === el.dataset.id); if (!t || !t.locked) return;
+    if (!confirm(`Unlock this ${TYPES[t.type].toLowerCase()}${t.sym ? ' of ' + t.sym : ''} on ${dLabel(t.date)}?\n\nIt can then be edited or deleted again. (Admin only.)`)) return;
+    delete t.locked; delete t.lockedAt; save('Transaction unlocked'); render(true); },
+  'new-recovery': () => { if (!confirm('Make a new recovery code? The old code will stop working.')) return;
+    const code = recoveryCode(); USERS.recovery = makePw(normCode(code)); saveUsers();
+    alert(`Your new recovery code is:\n\n${code}\n\nWrite it down and keep it somewhere safe. It lets you reset the admin password if you forget it, and it won't be shown again.`); },
+  logout: () => logout(),
+  'del-user': (el) => { const u = USERS.list.find((x) => x.id === el.dataset.id); if (!u || u.id === USERS.current || u.id === SESSION || u.role === 'admin') return;
     if (!confirm(`Delete the user "${u.name}" and ALL of their portfolio data from this device? This cannot be undone unless you have a backup of that user.`)) return;
     try { localStorage.removeItem(keyFor(u.id)); localStorage.removeItem(keyFor(u.id) + '.lastBackup'); } catch (e) { /* ignore */ }
     USERS.list = USERS.list.filter((x) => x.id !== u.id); saveUsers(); render(true); toast(`User ${u.name} deleted`); },
   wipe: () => { if (!confirm(`Delete ALL of ${curUser().name}'s Stockbook data from this browser? Other users are not affected. This cannot be undone unless you have a backup.`)) return;
     S = blankState(); save('All data deleted'); location.hash = '#/overview'; render(); }
 };
-document.addEventListener('click', (e) => { const el = e.target.closest('[data-action]'); if (el && ACTIONS[el.dataset.action]) { if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault(); ACTIONS[el.dataset.action](el, e); } });
+const ADMIN_ONLY = new Set(['switch-user', 'rename-user', 'del-user', 'set-username', 'pw-form', 'unlock-tx', 'new-recovery', 'submit:newuser', 'submit:setpw']);
+document.addEventListener('click', (e) => { const el = e.target.closest('[data-action]'); if (!el) return;
+  if (!authed() || AUTH_ACTIONS[el.dataset.action]) { if (AUTH_ACTIONS[el.dataset.action]) { e.preventDefault(); AUTH_ACTIONS[el.dataset.action](el, e); } return; }
+  if (ADMIN_ONLY.has(el.dataset.action) && !isAdmin()) return toast('Only the admin can do that.');
+  if (ACTIONS[el.dataset.action]) { if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault(); ACTIONS[el.dataset.action](el, e); } });
 
 const CHANGES = {
-  user: (el) => { if (el.value === '__new') { const n = prompt('Name for the new user (e.g. Amma, Joint account):');
-      if (!n || !createUser(n)) el.value = USERS.current; return; }
+  user: (el) => { if (!isAdmin()) { el.value = USERS.current; return; }
+    if (el.value === '__new') { el.value = USERS.current; location.hash = '#/settings'; setTimeout(() => { const f = document.querySelector('form[data-submit=newuser]'); if (f) { f.scrollIntoView({ block: 'center' }); f.elements.name.focus(); } }, 50); return; }
     if (el.value !== USERS.current) switchUser(el.value); },
   hsort: (el) => { U.hSort = el.value; render(true); },
   soldsym: (el) => { U.soldSym = el.value; render(true); },
@@ -1102,7 +1302,7 @@ const CHANGES = {
     $('#alert-val-label').textContent = { above: 'Price (LKR)', below: 'Price (LKR)', day: 'Change (%)', cost: 'Drop (%)', sector: 'Share of portfolio (%)', portfolio: 'Change (%)' }[k];
     f.elements.value.step = k === 'above' || k === 'below' ? '0.01' : '0.1'; }
 };
-document.addEventListener('change', (e) => { const el = e.target.closest('[data-change]'); if (el && CHANGES[el.dataset.change]) CHANGES[el.dataset.change](el, e); });
+document.addEventListener('change', (e) => { const el = e.target.closest('[data-change]'); if (authed() && el && CHANGES[el.dataset.change]) CHANGES[el.dataset.change](el, e); });
 document.addEventListener('input', (e) => { const el = e.target.closest('[data-input]'); if (!el) return;
   if (el.dataset.input === 'txfee') el.dataset.touched = el.value ? '1' : '';
   updateTxSummary(el.dataset.input === 'txcalc'); });
@@ -1148,11 +1348,22 @@ const SUBMITS = {
     let sym = d.kind === 'sector' ? d.sector : d.kind === 'portfolio' ? '' : normSym(d.sym);
     if (!sym && d.kind !== 'portfolio') return toast('Choose a stock for this alert.');
     S.alerts.unshift({ id: uid(), kind: d.kind, sym, value: num(d.value), on: true }); save('Alert created'); render(true); },
-  newuser: (f) => { createUser(f.elements.name.value); },
+  newuser: (f) => { const d = Object.fromEntries(new FormData(f)); createUser(d.name, d.username, d.pw); },
+  setpw: (f) => { const d = Object.fromEntries(new FormData(f)), u = USERS.list.find((x) => x.id === d.id); if (!u || u.id === SESSION) return;
+    const err = badPassword(d.pw, d.pw2); if (err) return toast(err);
+    u.pw = makePw(d.pw); saveUsers(); U.pwFor = null; render(true); toast(`New password saved for ${u.name}. Tell them what it is.`); },
+  mypw: (f) => { const d = Object.fromEntries(new FormData(f)), u = me();
+    if (!checkPw(u.pw, d.old)) return toast('Your current password is not right.');
+    const err = badPassword(d.pw, d.pw2); if (err) return toast(err);
+    u.pw = makePw(d.pw); saveUsers(); f.reset(); toast('Password changed'); },
   settings: (f) => { const d = Object.fromEntries(new FormData(f));
     S.settings = { feeRate: num(d.feeRate), wht: num(d.wht), sectorLimit: num(d.sectorLimit) }; save('Defaults saved'); render(true); }
 };
-document.addEventListener('submit', (e) => { const f = e.target.closest('form[data-submit]'); if (f) { e.preventDefault(); SUBMITS[f.dataset.submit](f); } });
+document.addEventListener('submit', (e) => { const f = e.target.closest('form[data-submit]'); if (!f) return; e.preventDefault();
+  if (AUTH_SUBMITS[f.dataset.submit]) return AUTH_SUBMITS[f.dataset.submit](f);
+  if (!authed()) return;
+  if (ADMIN_ONLY.has('submit:' + f.dataset.submit) && !isAdmin()) return toast('Only the admin can do that.');
+  SUBMITS[f.dataset.submit](f); });
 
 $('#restore-file').addEventListener('change', (e) => {
   const file = e.target.files[0]; if (!file) return;
@@ -1205,11 +1416,11 @@ function exportReport(kind) {
 }
 
 applyTheme(getTheme());
-if (S.txns.length && !S.snapshots.some((s) => s.date === todayISO())) save();
-if (applyFeed()) save(); // use the last downloaded prices straight away
+if (authed() && S.txns.length && !S.snapshots.some((s) => s.date === todayISO())) save();
+if (authed() && applyFeed()) save(); // use the last downloaded prices straight away
 render();
-refreshFeed(); // then check for newer ones
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshFeed(); });
+if (authed()) refreshFeed(); // then check for newer ones
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && authed()) refreshFeed(); });
 
 // Offline support + "install on phone". Only works when served over https (or localhost), not from a file.
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {

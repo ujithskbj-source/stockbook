@@ -205,3 +205,23 @@ tr.row-locked td.act{background:var(--line)}
 .spin{display:inline-block;width:12px;height:12px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;vertical-align:-2px;margin-right:4px}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (max-width:640px){.view-tabs{align-self:stretch;display:grid!important;grid-template-columns:1fr 1fr}.view-tabs button{min-width:0}}
+
+/* sign-in */
+body.signed-out .nav{display:none}
+body.signed-out .main{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px 16px}
+.auth-wrap{width:100%;max-width:420px}
+.auth-card{padding:28px}
+.auth-card h1{font:700 24px "Space Grotesk",sans-serif;margin:0}
+.auth-card p{margin:0}
+.auth-brand{display:flex;align-items:center;gap:10px;font:700 20px "Space Grotesk",sans-serif;color:var(--ink)}
+.auth-msg{padding:10px 12px;border-radius:8px;font-size:13px;background:var(--cash-bg);color:var(--ink)}
+.auth-msg.err{background:var(--danger-bg,#FEF2F2);color:var(--loss);border:1px solid var(--danger-bd,#FECACA)}
+.recovery-code{font:700 26px ui-monospace,Consolas,monospace;letter-spacing:.08em;text-align:center;padding:16px;border:2px dashed var(--accent);border-radius:10px;color:var(--ink);user-select:all}
+.auth-card .link-btn{align-self:center}
+.signout-btn{background:transparent;border:1px solid var(--nav-2);color:var(--nav-ink);border-radius:8px;height:34px;font-size:13px;cursor:pointer}
+.signout-btn:hover{background:var(--nav-2);color:#fff}
+.badge.b-admin{background:#FEF3C7;color:#92400E}
+:root[data-theme=dark] .badge.b-admin{background:#78350F;color:#FDE68A}
+.pw-row{flex:1 1 100%;gap:8px;align-items:flex-end;flex-wrap:wrap;padding-top:8px}
+.user-switch:disabled{opacity:1;cursor:default}
+@media (max-width:760px){.signout-btn{position:absolute;top:calc(10px + env(safe-area-inset-top));right:12px;height:32px;padding:0 10px}.nav .brand{padding-right:84px}}

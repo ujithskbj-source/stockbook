@@ -62,7 +62,7 @@ Want to look around first? On the welcome screen, click **Try it with sample dat
 ## Edit, lock and delete transactions
 Each row in **Transactions › Transaction history** has three buttons on the right:
 - **✎ Edit:** loads the transaction back into the form above. Change what you need and click **Save changes**, or click **Cancel edit** to leave it as it was.
-- **🔒 Lock:** locks the transaction for good. A locked transaction can never be edited, deleted or unlocked, so check the figures first. It shows a "Locked" tag instead of the buttons.
+- **🔒 Lock:** locks the transaction. A locked transaction can't be edited or deleted, so check the figures first. It shows a "Locked" tag instead of the buttons. Only the admin can **Unlock** it.
 - **✕ Delete:** removes the transaction after you confirm.
 
 Stockbook won't save an edit or deletion that would leave a later sale selling more shares than you held at the time; it tells you which sale to fix first. Note that **Delete this user's data** and **Restore from backup** replace everything for that user, locked transactions included.
@@ -74,10 +74,20 @@ Stockbook won't save an edit or deletion that would leave a later sale selling m
 - A stock that is not in the list, or was saved without a name: on **Holdings**, click **+ Add company name** (or **Edit**) under the symbol to set its name and sector.
 - Suggestions come from a built-in list of about 110 CSE companies in `cse-companies.js`, plus every stock you have added. It is not an official list, so a company that is new, renamed or delisted may be missing or out of date. You can always type any symbol yourself.
 
-## Users and appearance
-- **Users:** in **Settings & backup › Users**, type a name and click **Create user** (or pick **+ New user…** from the menu at the top). Each user has their own separate portfolio, watchlist, alerts and defaults on this device. Switch users from the menu at the top. Your existing data becomes the first user, "My portfolio" (you can rename it). There is no password, so anyone using the device can open any user.
-- **Backups are per user:** a backup holds only the user you're using, and restoring replaces only that user. Back up each user separately.
-- **Appearance:** **Settings & backup › Appearance › Light / Dark**. It applies to every user on that device. Gains stay the same green in both.
+## Sign in, users and the admin
+- **First time on each device:** Stockbook asks you to create the **admin account** (your name, a username and a password). Your existing portfolio stays as it is and becomes the admin's portfolio.
+- **Recovery code:** right after that, Stockbook shows a recovery code such as `ABCD-EFGH-JKLM`. Write it down. If you forget the admin password, click **Forgot the admin password?** on the sign-in screen and enter the code to set a new password. You can make a new code in **Settings › My account** (the old one then stops working).
+- **The admin** (you) can do everything:
+  - open any user's portfolio from the menu at the top and change anything in it
+  - create users with a name, username and password
+  - rename users, change their usernames, reset their passwords and delete them
+  - **unlock** locked transactions
+- **Other users** sign in with their own username and password. They see and change only their own portfolio, can change their own password, and can't see the other users. If a user forgets their password, the admin sets a new one in **Settings › Users**.
+- **Users created before sign-in existed** (for example a second portfolio) have no username or password at first. The admin sets them in **Settings › Users**. Until then, the admin can still open that portfolio.
+- **Signing out:** click **Sign out** (top right on the phone, or in the side menu). Stockbook also signs you out when you close the browser, and after 30 minutes without use. After 5 wrong passwords, sign-in waits for a short time before you can try again.
+- **Each device and browser is separate.** The laptop, the phone and each Chrome profile keep their own users, passwords and data. Set up the admin account on each one.
+- **How safe is it?** Passwords are never stored. Only a scrambled fingerprint of each password is kept, and it can't be turned back into the password. The password keeps other people using the same device out of your portfolio. It doesn't encrypt the data, so a technically skilled person with access to the computer could still read it. Keep your backups somewhere private too.
+- **Appearance:** Light or Dark, in **Settings & backup**. It applies to every user on the device.
 
 ## Back up your data (important)
 Your data lives only in this browser. Clearing browsing data, resetting the browser or switching computers will lose it.
